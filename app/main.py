@@ -20,10 +20,11 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title=settings.APP_NAME,
-        version="0.2.0",
+        version="0.3.0",
         description=(
-            "Backend do Geoportal do COPE — Etapa B2 "
-            "(Fundação B1, Catálogo STAC PostGIS, Sanitizador AOI, Storage S3 Segregado e Proxy de Tiles)."
+            "Backend do Geoportal do COPE — Etapa B3 "
+            "(Centralizador de Pedidos STAPI, Antiduplicidade Espacial Segura, "
+            "Fila do Engenheiro COPE e Ingestão Catalogada)."
         ),
         debug=settings.DEBUG,
     )

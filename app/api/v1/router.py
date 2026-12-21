@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from app.api.v1 import aoi, auth, cenas, sistemas, stac, tiles
+from app.api.v1 import aoi, auth, cenas, fila_cope, pedidos, sistemas, stac, tiles
 
 api_v1_router = APIRouter()
 api_v1_router.include_router(auth.router)
@@ -11,3 +11,5 @@ api_v1_router.include_router(cenas.router)
 api_v1_router.include_router(aoi.router)
 api_v1_router.include_router(stac.router)
 api_v1_router.include_router(tiles.router)
+api_v1_router.include_router(pedidos.router)
+api_v1_router.include_router(fila_cope.router)

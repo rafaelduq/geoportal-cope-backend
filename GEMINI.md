@@ -12,3 +12,4 @@
   - Auditoria *append-only* (sem `UPDATE`/`DELETE` em logs) e estrutura pronta para exportação `PacoteIncidenteETIR`.
 - **Ambiente DEV:** usar exclusivamente dados sintéticos (Brasil), nunca imagens reais ou credenciais corporativas.
 - **Validação obrigatória ao fim de cada etapa:** rodar `pytest` e verificar inicialização limpa da API e das migrations.
+- **Não crie arquivos de código nem instale pacotes antes da aprovaçao de um plano de execuçao**

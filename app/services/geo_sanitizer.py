@@ -16,6 +16,7 @@ from app.core.exceptions import (
     ArquivoGeoInvalidoError,
     ConteudoMaliciosoDetectadoError,
     LimiteUploadExcedidoError,
+    RequisicaoInvalidaError,
 )
 from app.schemas.geometria import AoiSanitizadaOut, FormatoAoiOrigem
 
@@ -119,6 +120,20 @@ def _verificar_texto_xss(texto: str) -> None:
                 "Padrão potencialmente malicioso (XSS/script) detectado no arquivo geoespacial.",
                 categoria_etir="TENTATIVA_XSS_GEO",
             )
+
+
+def validar_texto_livre_seguro(texto: str, nome_campo: str = "texto") -> str:
+    """Higieniza campo textual livre bloqueando injeções XSS e strings nulas."""
+    if "\x00" in texto:
+        raise RequisicaoInvalidaError(f"O campo '{nome_campo}' contém bytes nulos inválidos.")
+    limpo = texto.strip()
+    for padrao in PADROES_XSS:
+        if padrao.search(limpo):
+            raise ConteudoMaliciosoDetectadoError(
+                f"Conteúdo potencialmente malicioso detectado no campo '{nome_campo}'.",
+                categoria_etir="TENTATIVA_XSS_TEXTO",
+            )
+    return limpo
 
 
 def _verificar_profundidade_e_conteudo(valor: Any, profundidade: int = 0) -> None:

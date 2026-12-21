@@ -6,8 +6,8 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from geoalchemy2 import Geometry
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, String, Text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, String, Text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -32,6 +32,15 @@ class StatusPedido(StrEnum):
     EM_COLETA = "EM_COLETA"
     ENTREGUE = "ENTREGUE"
     REJEITADO = "REJEITADO"
+
+
+class PrioridadePedido(StrEnum):
+    """Prioridades operacionais para triagem na Fila do Engenheiro COPE."""
+
+    BAIXA = "BAIXA"
+    MEDIA = "MEDIA"
+    ALTA = "ALTA"
+    CRITICA = "CRITICA"
 
 
 MAPA_STATUS_PARA_STAPI: dict[StatusPedido, str] = {
@@ -77,6 +86,32 @@ class PedidoImageamento(Base):
             "'APROVADO', 'EM_COLETA', 'ENTREGUE', 'REJEITADO')",
             name="status_pedido_valido",
         ),
+        CheckConstraint(
+            "prioridade IN ('BAIXA', 'MEDIA', 'ALTA', 'CRITICA')",
+            name="prioridade_pedido_valida",
+        ),
+        CheckConstraint(
+            "bbox_aoi IS NULL OR array_length(bbox_aoi, 1) = 4",
+            name="bbox_aoi_4_coordenadas",
+        ),
+        Index(
+            "ix_pedidos_imageamento_fila_cope",
+            "status",
+            "prioridade",
+            "criado_em",
+        ),
+        Index(
+            "ix_pedidos_imageamento_concorrencia",
+            "sistema_espacial_id",
+            "status",
+            "janela_inicio",
+            "janela_fim",
+        ),
+        Index(
+            "ix_pedidos_imageamento_cobertura_oculta",
+            "possui_cobertura_acervo_oculta",
+            "status",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
@@ -91,6 +126,7 @@ class PedidoImageamento(Base):
         PG_UUID(as_uuid=True),
         ForeignKey("usuarios.id", ondelete="SET NULL"),
         nullable=True,
+        index=True,
     )
     sistema_espacial_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
@@ -101,6 +137,7 @@ class PedidoImageamento(Base):
         PG_UUID(as_uuid=True),
         ForeignKey("cenas_stac.id", ondelete="RESTRICT"),
         nullable=True,
+        index=True,
     )
     modalidade: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     status: Mapped[str] = mapped_column(
@@ -115,13 +152,27 @@ class PedidoImageamento(Base):
         default=MAPA_STATUS_PARA_STAPI[StatusPedido.SOLICITADO],
         index=True,
     )
+    prioridade: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default=PrioridadePedido.MEDIA.value,
+        index=True,
+    )
+    finalidade: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    orgao_demandante: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+        default="Não informado",
+    )
     geometria_aoi: Mapped[Any | None] = mapped_column(
         Geometry(geometry_type="POLYGON", srid=4326, spatial_index=True),
         nullable=True,
     )
+    bbox_aoi: Mapped[list[float] | None] = mapped_column(ARRAY(Float), nullable=True)
     janela_inicio: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     janela_fim: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     justificativa: Mapped[str] = mapped_column(Text, nullable=False)
+    motivo_rejeicao: Mapped[str | None] = mapped_column(Text, nullable=True)
     parametros_solicitados: Mapped[dict[str, Any]] = mapped_column(
         JSONB,
         nullable=False,

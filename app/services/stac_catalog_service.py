@@ -46,7 +46,7 @@ def _construir_geometria_busca(filtros: StacSearchIn):
         return geo_func.ST_MakeEnvelope(min_lon, min_lat, max_lon, max_lat, 4326)
     if filtros.intersects is not None:
         poligono = shape(filtros.intersects)
-        return geo_func.ST_GeomFromWKT(poligono.wkt, 4326)
+        return geo_func.ST_GeomFromText(poligono.wkt, 4326)
     return None
 
 

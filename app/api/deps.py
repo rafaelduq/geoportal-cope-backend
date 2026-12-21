@@ -110,6 +110,20 @@ async def get_current_active_user(
                 logs_relacionados_ids=[log.id],
                 evidencias={"rota": request.url.path, "metodo_http": request.method},
             )
+        elif request.url.path.startswith(f"{settings.API_V1_PREFIX}/fila-cope"):
+            await registrar_alerta_seguranca(
+                db,
+                severidade=SeveridadeAlerta.MEDIA,
+                categoria_etir="ACESSO_FORA_ESCOPO",
+                usuario_id=usuario.id,
+                ip_origem=ip_origem,
+                resumo_ptbr=(
+                    f"Tentativa de acesso com conta {usuario.status_conta} ({usuario.email}) "
+                    f"à Fila do Engenheiro COPE ({request.url.path})."
+                ),
+                logs_relacionados_ids=[log.id],
+                evidencias={"rota": request.url.path, "metodo_http": request.method},
+            )
         await db.commit()
         raise exc
 
@@ -130,3 +144,102 @@ def require_profiles(*perfis_permitidos: PerfilUsuario):
         return usuario
 
     return _verificar
+
+
+def require_fila_cope_access(*perfis_permitidos: PerfilUsuario):
+    """Guarda fail-closed auditada para rotas /api/v1/fila-cope/* com alerta ETIR."""
+    permitidos = {perfil.value for perfil in perfis_permitidos}
+
+    async def _verificar_fila(
+        request: Request,
+        db: AsyncSession = Depends(get_db),
+        usuario: Usuario = Depends(get_current_active_user),
+    ) -> Usuario:
+        correlation_id, ip_origem, user_agent = extrair_contexto_requisicao(request)
+        try:
+            validar_conta_ativa(usuario)
+        except ContaInativaOuBloqueadaError as exc:
+            log = await registrar_evento_auditoria(
+                db,
+                correlation_id=correlation_id,
+                usuario_id=getattr(usuario, "id", None),
+                perfil_snapshot=str(getattr(usuario, "perfil", "DESCONHECIDO")),
+                status_conta_snapshot=str(getattr(usuario, "status_conta", "DESCONHECIDO")),
+                ip_origem=ip_origem,
+                user_agent=user_agent,
+                acao="FILA_COPE_ACESSO",
+                recurso_tipo="FILA_COPE",
+                recurso_id=request.url.path[:128],
+                decisao=DecisaoAuditoria.NEGADO,
+                motivo_codigo=f"CONTA_{getattr(usuario, 'status_conta', 'INVALIDA')}",
+                detalhes={"rota": request.url.path, "metodo_http": request.method},
+            )
+            await registrar_alerta_seguranca(
+                db,
+                severidade=SeveridadeAlerta.ALTA,
+                categoria_etir="ACESSO_FORA_ESCOPO",
+                usuario_id=getattr(usuario, "id", None),
+                ip_origem=ip_origem,
+                resumo_ptbr=(
+                    f"Tentativa de acesso à Fila do COPE com conta não ativa "
+                    f"({getattr(usuario, 'email', 'desconhecido')}) em {request.url.path}."
+                ),
+                logs_relacionados_ids=[log.id],
+                evidencias={"rota": request.url.path, "metodo_http": request.method},
+            )
+            await db.commit()
+            raise exc
+
+        if usuario.perfil not in permitidos:
+            log = await registrar_evento_auditoria(
+                db,
+                correlation_id=correlation_id,
+                usuario_id=usuario.id,
+                perfil_snapshot=usuario.perfil,
+                status_conta_snapshot=usuario.status_conta,
+                ip_origem=ip_origem,
+                user_agent=user_agent,
+                acao="FILA_COPE_ACESSO",
+                recurso_tipo="FILA_COPE",
+                recurso_id=request.url.path[:128],
+                decisao=DecisaoAuditoria.NEGADO,
+                motivo_codigo="ACESSO_FORA_ESCOPO",
+                detalhes={
+                    "rota": request.url.path,
+                    "metodo_http": request.method,
+                    "perfis_permitidos": sorted(permitidos),
+                },
+            )
+            await registrar_alerta_seguranca(
+                db,
+                severidade=SeveridadeAlerta.ALTA,
+                categoria_etir="ACESSO_FORA_ESCOPO",
+                usuario_id=usuario.id,
+                ip_origem=ip_origem,
+                resumo_ptbr=(
+                    f"Tentativa de acesso fora de escopo à Fila do COPE ({request.method} "
+                    f"{request.url.path}) pelo perfil {usuario.perfil} ({usuario.email})."
+                ),
+                logs_relacionados_ids=[log.id],
+                evidencias={
+                    "rota": request.url.path,
+                    "metodo_http": request.method,
+                    "perfil": usuario.perfil,
+                    "perfis_permitidos": sorted(permitidos),
+                },
+            )
+            await db.commit()
+            raise AcessoNegadoError(
+                "Acesso negado: operação restrita à Fila do Engenheiro COPE."
+            )
+
+        return usuario
+
+    return _verificar_fila
+
+
+require_fila_cope_leitura = require_fila_cope_access(
+    PerfilUsuario.ENGENHEIRO_COPE,
+    PerfilUsuario.ADMIN,
+)
+require_engenheiro_cope = require_fila_cope_access(PerfilUsuario.ENGENHEIRO_COPE)

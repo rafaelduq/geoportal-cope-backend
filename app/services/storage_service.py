@@ -519,6 +519,25 @@ class MockS3StorageBackend(StorageBackend):
     def existe_objeto(self, role: BucketRole, chave: str) -> bool:
         return _normalizar_chave(chave) in self._buckets[role]
 
+    def registrar_cog_mock(
+        self,
+        role: BucketRole,
+        chave: str,
+        conteudo: bytes | None = None,
+    ) -> str:
+        """Registra ativo COG sintético em memória após conclusão de ingestão."""
+        if role not in {BucketRole.COG_ABERTA, BucketRole.COG_RESTRITA}:
+            raise AcessoNegadoError(
+                "Apenas buckets COG segregados podem receber ativos catalogados.",
+                codigo_erro="VIOLACAO_SEGREGACAO_BUCKET",
+            )
+        chave_norm = _normalizar_chave(chave)
+        self._buckets[role][chave_norm] = _ObjetoMock(
+            conteudo=conteudo or b"II*\x00COG-SINTETICO-INGERIDO",
+            content_type="image/tiff",
+        )
+        return chave_norm
+
     async def gravar_quarentena(
         self,
         chave: str,

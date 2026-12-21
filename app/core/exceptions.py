@@ -125,3 +125,19 @@ class TileServicoIndisponivelError(ErroSegurancaGeoportal):
     codigo_erro = "SERVICO_TILES_INDISPONIVEL"
     status_http = 502
     mensagem_padrao = "Serviço interno de renderização de tiles indisponível."
+
+
+class TransicaoEstadoPedidoInvalidaError(ErroSegurancaGeoportal):
+    """Transição de estado não permitida pela máquina de estados STAPI."""
+
+    codigo_erro = "TRANSICAO_ESTADO_INVALIDA"
+    status_http = 409
+    mensagem_padrao = "Transição de status inválida para o estado atual do pedido."
+
+
+class ConflitoIngestaoCenaError(ErroSegurancaGeoportal):
+    """Conflito ou pré-condição ausente ao catalogar cena ingerida no acervo STAC."""
+
+    codigo_erro = "CONFLITO_INGESTAO_CENA"
+    status_http = 409
+    mensagem_padrao = "Conflito ao catalogar a cena ingerida no acervo STAC."
