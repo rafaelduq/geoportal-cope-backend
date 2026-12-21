@@ -40,6 +40,7 @@ class CenaCompletaOut(BaseModel):
     cog_bucket: str
     cog_key: str
     thumbnail_key: str | None = None
+    links_conteudo: dict[str, str] = Field(default_factory=dict)
     metadados_stac: dict[str, Any] = Field(default_factory=dict)
 
 

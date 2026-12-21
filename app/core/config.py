@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     MAX_GEO_UPLOAD_MB: int = 5
 
     # Storage S3-Compatível (buckets segregados)
+    S3_STORAGE_MODE: Literal["s3", "mock"] = "mock"
+    S3_REGION: str = "us-east-1"
+    S3_ADDRESSING_STYLE: Literal["path", "virtual"] = "path"
+    S3_PRESIGNED_TTL_SECONDS: int = 60
     S3_ENDPOINT_URL: str = "http://localhost:9000"
     S3_ACCESS_KEY: str = ""
     S3_SECRET_KEY: str = ""
@@ -53,9 +57,25 @@ class Settings(BaseSettings):
     S3_BUCKET_STAGING: str = "staging-deliveries"
     STAGING_TTL_HOURS: int = 48
 
+    # Overrides opcionais por papel (compatibilidade com Railway Native Buckets)
+    S3_QUARANTINE_ENDPOINT_URL: str = ""
+    S3_QUARANTINE_ACCESS_KEY: str = ""
+    S3_QUARANTINE_SECRET_KEY: str = ""
+    S3_COG_ABERTA_ENDPOINT_URL: str = ""
+    S3_COG_ABERTA_ACCESS_KEY: str = ""
+    S3_COG_ABERTA_SECRET_KEY: str = ""
+    S3_COG_RESTRITA_ENDPOINT_URL: str = ""
+    S3_COG_RESTRITA_ACCESS_KEY: str = ""
+    S3_COG_RESTRITA_SECRET_KEY: str = ""
+    S3_STAGING_ENDPOINT_URL: str = ""
+    S3_STAGING_ACCESS_KEY: str = ""
+    S3_STAGING_SECRET_KEY: str = ""
+
     # Serviços auxiliares (Etapas B2/B4)
     REDIS_URL: str = "redis://localhost:6379/0"
+    TITILER_MODE: Literal["proxy", "mock"] = "mock"
     TITILER_INTERNAL_URL: str = "http://tiler:8000"
+    TITILER_TIMEOUT_SECONDS: float = 10.0
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod
@@ -83,6 +103,27 @@ class Settings(BaseSettings):
         if isinstance(valor, str):
             return valor.strip().lower()
         return valor
+
+    @field_validator("S3_STORAGE_MODE", "S3_ADDRESSING_STYLE", "TITILER_MODE", mode="before")
+    @classmethod
+    def normalizar_modos_minusculos(cls, valor: str) -> str:
+        if isinstance(valor, str):
+            return valor.strip().lower()
+        return valor
+
+    @model_validator(mode="after")
+    def validar_travas_producao(self) -> "Settings":
+        """Bloqueia boot em produção caso storage ou TiTiler estejam em modo mock."""
+        if self.APP_ENV.strip().lower() in {"production", "prod"}:
+            if self.S3_STORAGE_MODE != "s3":
+                raise ValueError(
+                    "Configuração insegura (fail-closed): S3_STORAGE_MODE deve ser 's3' em APP_ENV=production."
+                )
+            if self.TITILER_MODE != "proxy":
+                raise ValueError(
+                    "Configuração insegura (fail-closed): TITILER_MODE deve ser 'proxy' em APP_ENV=production."
+                )
+        return self
 
     @property
     def cors_origins_list(self) -> list[str]:

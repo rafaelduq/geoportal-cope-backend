@@ -12,6 +12,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Numeric,
     String,
 )
@@ -55,6 +56,21 @@ class CenaStac(Base):
         CheckConstraint(
             "char_length(file_checksum_sha256) = 64",
             name="checksum_sha256_64_chars",
+        ),
+        Index(
+            "ix_cenas_stac_polarizacoes_gin",
+            "polarizacoes_disponiveis",
+            postgresql_using="gin",
+        ),
+        Index(
+            "ix_cenas_stac_metadados_gin",
+            "metadados_stac",
+            postgresql_using="gin",
+        ),
+        Index(
+            "ix_cenas_stac_classificacao_data",
+            "classificacao",
+            "data_aquisicao",
         ),
     )
 

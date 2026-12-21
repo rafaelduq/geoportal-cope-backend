@@ -33,5 +33,52 @@ services:
       db:
         condition: service_healthy
 
+  minio:
+    image: minio/minio:latest
+    container_name: geoportal-cope-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - miniodata:/data
+
+  minio-init:
+    image: minio/mc:latest
+    container_name: geoportal-cope-minio-init
+    depends_on:
+      - minio
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin}
+    entrypoint: >
+      /bin/sh -c "
+      until mc alias set local http://minio:9000 $${MINIO_ROOT_USER} $${MINIO_ROOT_PASSWORD}; do sleep 2; done;
+      mc mb --ignore-existing local/${S3_BUCKET_QUARANTINE:-quarantine};
+      mc mb --ignore-existing local/${S3_BUCKET_COG_ABERTA:-cog-aberta};
+      mc mb --ignore-existing local/${S3_BUCKET_COG_RESTRITA:-cog-restrita};
+      mc mb --ignore-existing local/${S3_BUCKET_STAGING:-staging-deliveries};
+      mc anonymous set none local/${S3_BUCKET_QUARANTINE:-quarantine};
+      mc anonymous set none local/${S3_BUCKET_COG_ABERTA:-cog-aberta};
+      mc anonymous set none local/${S3_BUCKET_COG_RESTRITA:-cog-restrita};
+      mc anonymous set none local/${S3_BUCKET_STAGING:-staging-deliveries};
+      mc ilm rule add --expire-days 2 local/${S3_BUCKET_STAGING:-staging-deliveries} || true;
+      "
+
+  tiler:
+    image: ghcr.io/developmentseed/titiler:latest
+    container_name: geoportal-cope-tiler
+    restart: unless-stopped
+    # Sem portas expostas no host: acessível apenas na rede interna Docker em http://tiler:8000
+    environment:
+      PORT: "8000"
+    depends_on:
+      - minio
+
 volumes:
   pgdata:
+  miniodata:

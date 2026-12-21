@@ -13,14 +13,18 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.exceptions import ErroSegurancaGeoportal
 from app.services.connectors import get_space_connector
+from app.services.storage_service import get_storage_service
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title=settings.APP_NAME,
-        version="0.1.0",
-        description="Backend do Geoportal do COPE — Etapa B1 (Fundação, PostGIS, RBAC/ABAC).",
+        version="0.2.0",
+        description=(
+            "Backend do Geoportal do COPE — Etapa B2 "
+            "(Fundação B1, Catálogo STAC PostGIS, Sanitizador AOI, Storage S3 Segregado e Proxy de Tiles)."
+        ),
         debug=settings.DEBUG,
     )
 
@@ -30,6 +34,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Correlation-Id"],
     )
 
     @app.middleware("http")
@@ -50,10 +55,12 @@ def create_app() -> FastAPI:
             },
         )
 
-    @app.get("/health", tags=["Operação"], summary="Saúde da API, PostGIS e conector")
+    @app.get("/health", tags=["Operação"], summary="Saúde da API, PostGIS, conector e storage S3")
     async def healthcheck(db: AsyncSession = Depends(get_db)):
         conector = get_space_connector(settings)
         status_conector = await conector.verificar_disponibilidade()
+        storage = get_storage_service(settings)
+        status_storage = await storage.verificar_saude()
         try:
             postgis_version = (await db.execute(text("SELECT PostGIS_Version()"))).scalar_one()
         except Exception:
@@ -63,6 +70,7 @@ def create_app() -> FastAPI:
                     "status": "degradado",
                     "banco_postgis": "indisponivel",
                     "conector": status_conector.model_dump(),
+                    "storage_s3": status_storage,
                 },
             )
         return {
@@ -72,6 +80,7 @@ def create_app() -> FastAPI:
             "banco_postgis": "ok",
             "postgis_versao": str(postgis_version),
             "conector": status_conector.model_dump(),
+            "storage_s3": status_storage,
         }
 
     app.include_router(api_v1_router, prefix=settings.API_V1_PREFIX)

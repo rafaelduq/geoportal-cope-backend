@@ -136,6 +136,11 @@ def _construir_projecao_completa(
         cog_bucket=cena.cog_bucket,
         cog_key=cena.cog_key,
         thumbnail_key=getattr(cena, "thumbnail_key", None),
+        links_conteudo={
+            "tiles": f"/api/v1/tiles/{cena.id}/{{z}}/{{x}}/{{y}}.png",
+            "quicklook": f"/api/v1/tiles/{cena.id}/quicklook.png",
+            "info": f"/api/v1/tiles/{cena.id}/info",
+        },
         metadados_stac=dict(getattr(cena, "metadados_stac", None) or {}),
     )
 

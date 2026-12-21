@@ -75,3 +75,53 @@ class RequisicaoInvalidaError(ErroSegurancaGeoportal):
     codigo_erro = "REQUISICAO_INVALIDA"
     status_http = 400
     mensagem_padrao = "Parâmetros de requisição inválidos."
+
+
+class LimiteUploadExcedidoError(ErroSegurancaGeoportal):
+    """Arquivo enviado excede o limite máximo configurado (MAX_GEO_UPLOAD_MB)."""
+
+    codigo_erro = "LIMITE_UPLOAD_EXCEDIDO"
+    status_http = 413
+    mensagem_padrao = "O arquivo enviado excede o limite máximo permitido."
+
+
+class ConteudoMaliciosoDetectadoError(ErroSegurancaGeoportal):
+    """Payload geoespacial rejeitado por conter padrão malicioso (XXE/XSS/prototype pollution/SSRF)."""
+
+    codigo_erro = "CONTEUDO_GEO_MALICIOSO"
+    status_http = 400
+    mensagem_padrao = "Conteúdo potencialmente malicioso detectado no arquivo enviado."
+
+    def __init__(
+        self,
+        mensagem: str | None = None,
+        *,
+        codigo_erro: str | None = None,
+        categoria_etir: str = "UPLOAD_GEO_MALICIOSO",
+    ) -> None:
+        self.categoria_etir = categoria_etir
+        super().__init__(mensagem, codigo_erro=codigo_erro)
+
+
+class ArquivoGeoInvalidoError(ErroSegurancaGeoportal):
+    """Arquivo .geojson ou .kml inválido sintaticamente ou topologicamente."""
+
+    codigo_erro = "ARQUIVO_GEO_INVALIDO"
+    status_http = 422
+    mensagem_padrao = "O arquivo geoespacial informado é inválido."
+
+
+class StorageIndisponivelError(ErroSegurancaGeoportal):
+    """Storage S3-compatível não configurado ou inacessível (fail-closed)."""
+
+    codigo_erro = "STORAGE_INDISPONIVEL"
+    status_http = 503
+    mensagem_padrao = "Serviço de armazenamento de objetos temporariamente indisponível."
+
+
+class TileServicoIndisponivelError(ErroSegurancaGeoportal):
+    """Falha ao obter tile ou metadado raster do servidor interno de tiles."""
+
+    codigo_erro = "SERVICO_TILES_INDISPONIVEL"
+    status_http = 502
+    mensagem_padrao = "Serviço interno de renderização de tiles indisponível."
