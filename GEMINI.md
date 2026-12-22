@@ -12,4 +12,14 @@
   - Auditoria *append-only* (sem `UPDATE`/`DELETE` em logs) e estrutura pronta para exportação `PacoteIncidenteETIR`.
 - **Ambiente DEV:** usar exclusivamente dados sintéticos (Brasil), nunca imagens reais ou credenciais corporativas.
 - **Validação obrigatória ao fim de cada etapa:** rodar `pytest` e verificar inicialização limpa da API e das migrations.
+## Protocolo de Handoff entre Etapas
+- **Início de sessão/etapa:** leia `HANDOFF.md` (se existir) para recuperar estado atual, contratos preservados, pendências e próximo passo.
+- **Fonte da verdade:** trate `HANDOFF.md` como resumo operacional; valide sempre o estado real no repositório (`git status`, migrations, testes e rotas) antes de editar código.
+- **Atualização ao concluir (ou interromper) etapa:** **sobrescreva** `HANDOFF.md` mantendo-o curto (máx. ~50 linhas) com 4 blocos fixos:
+  1. Estado atual (etapa/versão, último commit ou estado *WIP* e contratos preservados);
+  2. Validações executadas com resultado exato (comandos + saída resumida);
+  3. Pendências, riscos ou serviços/variáveis de ambiente necessários;
+  4. Próximo passo objetivo.
+- **Higiene e segurança:** nunca registre segredos, tokens ou credenciais em `HANDOFF.md`.
+- **Proteção do `GEMINI.md`:** não acumule logs nem histórico de etapas neste arquivo; mantenha-o restrito a regras estáveis e invariantes do projeto, evitando edições acidentais durante tarefas de *feature*.
 - **Não crie arquivos de código nem instale pacotes antes da aprovaçao de um plano de execuçao**

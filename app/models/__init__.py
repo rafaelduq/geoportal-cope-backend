@@ -8,6 +8,12 @@ from app.models.auditoria import (
     StatusAlerta,
 )
 from app.models.cena_stac import CenaStac, ClassificacaoCena
+from app.models.job_entrega import (
+    JobEntrega,
+    ModoEntrega,
+    PerfilEntrega,
+    StatusJobEntrega,
+)
 from app.models.pedido_imageamento import (
     MAPA_STAPI_PARA_STATUS,
     MAPA_STATUS_PARA_STAPI,
@@ -32,17 +38,21 @@ __all__ = [
     "ClassificacaoCena",
     "DecisaoAuditoria",
     "EscopoDescobertaRestrita",
+    "JobEntrega",
     "LogAuditoria",
     "MAPA_STAPI_PARA_STATUS",
     "MAPA_STATUS_PARA_STAPI",
     "ModalidadePedido",
+    "ModoEntrega",
     "PedidoImageamento",
+    "PerfilEntrega",
     "PerfilUsuario",
     "PrioridadePedido",
     "SeveridadeAlerta",
     "SistemaEspacial",
     "StatusAlerta",
     "StatusConta",
+    "StatusJobEntrega",
     "StatusPedido",
     "Usuario",
     "mapear_stapi_para_status_interno",

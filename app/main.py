@@ -20,11 +20,11 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title=settings.APP_NAME,
-        version="0.3.0",
+        version="0.4.0",
         description=(
-            "Backend do Geoportal do COPE — Etapa B3 "
-            "(Centralizador de Pedidos STAPI, Antiduplicidade Espacial Segura, "
-            "Fila do Engenheiro COPE e Ingestão Catalogada)."
+            "Backend do Geoportal do COPE — Etapa B4 "
+            "(Motor de Entregas Otimizadas SAR/Óptico com Staging TTL, Detecção de Picos, "
+            "Console ADMIN, Higiene de Contas, Reclassificação Segura e Exportação ETIR)."
         ),
         debug=settings.DEBUG,
     )
@@ -35,7 +35,13 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Correlation-Id"],
+        expose_headers=[
+            "X-Correlation-Id",
+            "X-Content-SHA256",
+            "X-Marca-Dagua-Rastreio",
+            "Content-Range",
+            "Accept-Ranges",
+        ],
     )
 
     @app.middleware("http")
@@ -54,6 +60,7 @@ def create_app() -> FastAPI:
                 "codigo_erro": exc.codigo_erro,
                 "mensagem": exc.mensagem,
             },
+            headers=exc.headers,
         )
 
     @app.get("/health", tags=["Operação"], summary="Saúde da API, PostGIS, conector e storage S3")

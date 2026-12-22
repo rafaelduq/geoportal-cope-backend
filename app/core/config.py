@@ -77,6 +77,13 @@ class Settings(BaseSettings):
     TITILER_INTERNAL_URL: str = "http://tiler:8000"
     TITILER_TIMEOUT_SECONDS: float = 10.0
 
+    # Motor de entregas, detecção de pico e higiene de contas (Etapa B4)
+    DELIVERY_EXECUTOR_MODE: Literal["inline", "background", "celery"] = "inline"
+    EXTRACTION_SPIKE_WINDOW_MINUTES: int = 10
+    EXTRACTION_SPIKE_MAX_JOBS: int = 5
+    ACCOUNT_INACTIVITY_DAYS_THRESHOLD: int = 90
+    ADMIN_ACTIVE_ALERT_THRESHOLD: int = 2
+
     @field_validator("DATABASE_URL", mode="before")
     @classmethod
     def normalizar_database_url(cls, valor: str) -> str:
@@ -104,7 +111,13 @@ class Settings(BaseSettings):
             return valor.strip().lower()
         return valor
 
-    @field_validator("S3_STORAGE_MODE", "S3_ADDRESSING_STYLE", "TITILER_MODE", mode="before")
+    @field_validator(
+        "S3_STORAGE_MODE",
+        "S3_ADDRESSING_STYLE",
+        "TITILER_MODE",
+        "DELIVERY_EXECUTOR_MODE",
+        mode="before",
+    )
     @classmethod
     def normalizar_modos_minusculos(cls, valor: str) -> str:
         if isinstance(valor, str):

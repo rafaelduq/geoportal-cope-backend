@@ -8,10 +8,17 @@ class ErroSegurancaGeoportal(Exception):
     status_http: int = 500
     mensagem_padrao: str = "Erro interno ao processar a solicitação."
 
-    def __init__(self, mensagem: str | None = None, *, codigo_erro: str | None = None) -> None:
+    def __init__(
+        self,
+        mensagem: str | None = None,
+        *,
+        codigo_erro: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         self.mensagem = mensagem or self.mensagem_padrao
         if codigo_erro:
             self.codigo_erro = codigo_erro
+        self.headers = dict(headers) if headers else None
         super().__init__(self.mensagem)
 
 
@@ -141,3 +148,56 @@ class ConflitoIngestaoCenaError(ErroSegurancaGeoportal):
     codigo_erro = "CONFLITO_INGESTAO_CENA"
     status_http = 409
     mensagem_padrao = "Conflito ao catalogar a cena ingerida no acervo STAC."
+
+
+class EntregaExpiradaError(ErroSegurancaGeoportal):
+    """Entrega temporária em staging-deliveries com TTL encerrado (410 GONE)."""
+
+    codigo_erro = "ENTREGA_STAGING_EXPIRADA"
+    status_http = 410
+    mensagem_padrao = (
+        "A entrega temporária em staging expirou (TTL encerrado). Solicite novo preparo."
+    )
+
+
+class JobEntregaNaoProntoError(ErroSegurancaGeoportal):
+    """Tentativa de download de job ainda não finalizado ou falho."""
+
+    codigo_erro = "ENTREGA_NAO_DISPONIVEL"
+    status_http = 409
+    mensagem_padrao = "O pacote de entrega ainda não está pronto para download."
+
+
+class RangeInvalidoError(ErroSegurancaGeoportal):
+    """Cabeçalho HTTP Range inválido ou fora dos limites do artefato (416)."""
+
+    codigo_erro = "RANGE_BYTES_INVALIDO"
+    status_http = 416
+    mensagem_padrao = "Intervalo de bytes (Range) inválido ou fora dos limites do arquivo."
+
+    def __init__(
+        self,
+        mensagem: str | None = None,
+        *,
+        total_bytes: int | None = None,
+    ) -> None:
+        headers = {"Content-Range": f"bytes */{total_bytes}"} if total_bytes is not None else None
+        super().__init__(mensagem, headers=headers)
+
+
+class ConflitoIntegridadeAdminError(ErroSegurancaGeoportal):
+    """Operação administrativa bloqueada por integridade referencial ou governança."""
+
+    codigo_erro = "CONFLITO_INTEGRIDADE_ADMIN"
+    status_http = 409
+    mensagem_padrao = (
+        "Operação administrativa bloqueada por restrição de integridade ou governança."
+    )
+
+
+class FilaExecucaoIndisponivelError(ErroSegurancaGeoportal):
+    """Executor assíncrono externo (ex.: Celery/Redis) não disponível neste ambiente."""
+
+    codigo_erro = "EXECUTOR_FILA_INDISPONIVEL"
+    status_http = 503
+    mensagem_padrao = "Executor assíncrono externo não configurado neste ambiente (fail-closed)."

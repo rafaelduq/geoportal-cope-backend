@@ -110,7 +110,9 @@ async def get_current_active_user(
                 logs_relacionados_ids=[log.id],
                 evidencias={"rota": request.url.path, "metodo_http": request.method},
             )
-        elif request.url.path.startswith(f"{settings.API_V1_PREFIX}/fila-cope"):
+        elif request.url.path.startswith(
+            (f"{settings.API_V1_PREFIX}/fila-cope", f"{settings.API_V1_PREFIX}/admin")
+        ):
             await registrar_alerta_seguranca(
                 db,
                 severidade=SeveridadeAlerta.MEDIA,
@@ -119,7 +121,7 @@ async def get_current_active_user(
                 ip_origem=ip_origem,
                 resumo_ptbr=(
                     f"Tentativa de acesso com conta {usuario.status_conta} ({usuario.email}) "
-                    f"à Fila do Engenheiro COPE ({request.url.path})."
+                    f"à rota restrita ({request.url.path})."
                 ),
                 logs_relacionados_ids=[log.id],
                 evidencias={"rota": request.url.path, "metodo_http": request.method},
@@ -243,3 +245,89 @@ require_fila_cope_leitura = require_fila_cope_access(
     PerfilUsuario.ADMIN,
 )
 require_engenheiro_cope = require_fila_cope_access(PerfilUsuario.ENGENHEIRO_COPE)
+
+
+async def require_admin_access(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    usuario: Usuario = Depends(get_current_active_user),
+) -> Usuario:
+    """Guarda fail-closed exclusiva para ADMIN com conta ATIVA (auditoria + alerta ETIR)."""
+    correlation_id, ip_origem, user_agent = extrair_contexto_requisicao(request)
+    try:
+        validar_conta_ativa(usuario)
+    except ContaInativaOuBloqueadaError as exc:
+        log = await registrar_evento_auditoria(
+            db,
+            correlation_id=correlation_id,
+            usuario_id=getattr(usuario, "id", None),
+            perfil_snapshot=str(getattr(usuario, "perfil", "DESCONHECIDO")),
+            status_conta_snapshot=str(getattr(usuario, "status_conta", "DESCONHECIDO")),
+            ip_origem=ip_origem,
+            user_agent=user_agent,
+            acao="ADMIN_ACESSO",
+            recurso_tipo="CONSOLE_ADMIN",
+            recurso_id=request.url.path[:128],
+            decisao=DecisaoAuditoria.NEGADO,
+            motivo_codigo=f"CONTA_{getattr(usuario, 'status_conta', 'INVALIDA')}",
+            detalhes={"rota": request.url.path, "metodo_http": request.method},
+        )
+        await registrar_alerta_seguranca(
+            db,
+            severidade=SeveridadeAlerta.ALTA,
+            categoria_etir="ACESSO_FORA_ESCOPO",
+            usuario_id=getattr(usuario, "id", None),
+            ip_origem=ip_origem,
+            resumo_ptbr=(
+                f"Tentativa de acesso ao Console ADMIN com conta não ativa "
+                f"({getattr(usuario, 'email', 'desconhecido')}) em {request.url.path}."
+            ),
+            logs_relacionados_ids=[log.id],
+            evidencias={"rota": request.url.path, "metodo_http": request.method},
+        )
+        await db.commit()
+        raise exc
+
+    if usuario.perfil != PerfilUsuario.ADMIN.value:
+        log = await registrar_evento_auditoria(
+            db,
+            correlation_id=correlation_id,
+            usuario_id=usuario.id,
+            perfil_snapshot=usuario.perfil,
+            status_conta_snapshot=usuario.status_conta,
+            ip_origem=ip_origem,
+            user_agent=user_agent,
+            acao="ADMIN_ACESSO",
+            recurso_tipo="CONSOLE_ADMIN",
+            recurso_id=request.url.path[:128],
+            decisao=DecisaoAuditoria.NEGADO,
+            motivo_codigo="ACESSO_FORA_ESCOPO",
+            detalhes={
+                "rota": request.url.path,
+                "metodo_http": request.method,
+                "perfis_permitidos": [PerfilUsuario.ADMIN.value],
+            },
+        )
+        await registrar_alerta_seguranca(
+            db,
+            severidade=SeveridadeAlerta.ALTA,
+            categoria_etir="ACESSO_FORA_ESCOPO",
+            usuario_id=usuario.id,
+            ip_origem=ip_origem,
+            resumo_ptbr=(
+                f"Tentativa de acesso fora de escopo ao Console ADMIN ({request.method} "
+                f"{request.url.path}) pelo perfil {usuario.perfil} ({usuario.email})."
+            ),
+            logs_relacionados_ids=[log.id],
+            evidencias={
+                "rota": request.url.path,
+                "metodo_http": request.method,
+                "perfil": usuario.perfil,
+            },
+        )
+        await db.commit()
+        raise AcessoNegadoError(
+            "Acesso negado: operação exclusiva do Console ADMIN."
+        )
+
+    return usuario

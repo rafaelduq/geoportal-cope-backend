@@ -19,6 +19,8 @@ from botocore.exceptions import BotoCoreError, ClientError
 from app.core.config import Settings, get_settings
 from app.core.exceptions import (
     AcessoNegadoError,
+    EntregaExpiradaError,
+    RangeInvalidoError,
     RecursoNaoEncontradoError,
     StorageIndisponivelError,
 )
@@ -142,24 +144,32 @@ def _montar_regra_lifecycle_staging(ttl_horas: int) -> dict[str, Any]:
     }
 
 
-def _verificar_expiracao_staging(metadata: dict[str, str], chave: str) -> None:
+def _validar_metadado_expiracao_staging(metadata: dict[str, str], chave: str, *, usar_http_410: bool = False) -> None:
     expira_str = metadata.get("expira_em_utc") or metadata.get("expira-em-utc")
+    erro_cls = EntregaExpiradaError if usar_http_410 else RecursoNaoEncontradoError
     if not expira_str:
-        raise RecursoNaoEncontradoError(
-            "Entrega temporária sem metadado de validade (fail-closed)."
-        )
+        raise erro_cls("Entrega temporária sem metadado de validade (fail-closed).")
     try:
         expira_em = datetime.fromisoformat(expira_str.replace("Z", "+00:00"))
         if expira_em.tzinfo is None:
             expira_em = expira_em.replace(tzinfo=timezone.utc)
     except ValueError as exc:
-        raise RecursoNaoEncontradoError(
-            "Entrega temporária com metadado de expiração inválido (fail-closed)."
-        ) from exc
+        raise erro_cls("Entrega temporária com metadado de expiração inválido (fail-closed).") from exc
 
     if datetime.now(timezone.utc) >= expira_em:
-        raise RecursoNaoEncontradoError(
-            f"Entrega temporária expirada ({chave}). Solicite nova extração."
+        raise erro_cls(f"Entrega temporária expirada ({chave}). Solicite nova extração.")
+
+
+def _verificar_expiracao_staging(metadata: dict[str, str], chave: str) -> None:
+    _validar_metadado_expiracao_staging(metadata, chave, usar_http_410=False)
+
+
+def _validar_pares_buckets_cog(role_origem: BucketRole, role_destino: BucketRole) -> None:
+    permitidos = {BucketRole.COG_ABERTA, BucketRole.COG_RESTRITA}
+    if role_origem not in permitidos or role_destino not in permitidos or role_origem == role_destino:
+        raise AcessoNegadoError(
+            "Movimentação permitida exclusivamente entre os buckets segregados cog-aberta e cog-restrita.",
+            codigo_erro="VIOLACAO_SEGREGACAO_BUCKET",
         )
 
 
@@ -223,6 +233,26 @@ class StorageBackend(ABC):
     @abstractmethod
     async def verificar_saude(self) -> dict[str, Any]:
         """Retorna diagnóstico sanitizado do storage (sem endpoint ou credenciais)."""
+
+    @abstractmethod
+    async def mover_objeto_cog(
+        self,
+        *,
+        role_origem: BucketRole,
+        role_destino: BucketRole,
+        chave: str,
+    ) -> None:
+        """Move objeto entre cog-aberta e cog-restrita (cópia + confirmação + remoção)."""
+
+    @abstractmethod
+    async def obter_intervalo_bytes_staging(
+        self,
+        chave: str,
+        *,
+        inicio: int | None = None,
+        fim: int | None = None,
+    ) -> tuple[bytes, int]:
+        """Lê bytes (completos ou intervalo inclusivo) de staging-deliveries validando TTL (410)."""
 
 
 class Boto3S3StorageBackend(StorageBackend):
@@ -462,6 +492,82 @@ class Boto3S3StorageBackend(StorageBackend):
             "buckets": buckets_status,
         }
 
+    async def mover_objeto_cog(
+        self,
+        *,
+        role_origem: BucketRole,
+        role_destino: BucketRole,
+        chave: str,
+    ) -> None:
+        _validar_pares_buckets_cog(role_origem, role_destino)
+        chave_norm = _normalizar_chave(chave)
+
+        def _move() -> None:
+            client_origem, bucket_origem = self._obter_client(role_origem)
+            client_destino, bucket_destino = self._obter_client(role_destino)
+            resp = client_origem.get_object(Bucket=bucket_origem, Key=chave_norm)
+            corpo = resp["Body"].read()
+            content_type = resp.get("ContentType") or "application/octet-stream"
+            metadata = dict(resp.get("Metadata") or {})
+            client_destino.put_object(
+                Bucket=bucket_destino,
+                Key=chave_norm,
+                Body=corpo,
+                ContentType=content_type,
+                Metadata=metadata,
+            )
+            client_origem.delete_object(Bucket=bucket_origem, Key=chave_norm)
+
+        try:
+            await asyncio.to_thread(_move)
+        except ClientError as exc:
+            if self._eh_erro_nao_encontrado(exc):
+                raise RecursoNaoEncontradoError("Objeto COG não encontrado no bucket de origem.") from exc
+            raise StorageIndisponivelError(
+                "Falha ao mover objeto entre os buckets segregados COG."
+            ) from exc
+        except BotoCoreError as exc:
+            raise StorageIndisponivelError(
+                "Storage S3 inacessível para reclassificação física do objeto."
+            ) from exc
+
+    async def obter_intervalo_bytes_staging(
+        self,
+        chave: str,
+        *,
+        inicio: int | None = None,
+        fim: int | None = None,
+    ) -> tuple[bytes, int]:
+        chave_norm = _normalizar_chave(chave)
+
+        def _get_range() -> tuple[bytes, int]:
+            client, bucket = self._obter_client(BucketRole.STAGING)
+            head = client.head_object(Bucket=bucket, Key=chave_norm)
+            _validar_metadado_expiracao_staging(head.get("Metadata", {}), chave_norm, usar_http_410=True)
+            total = int(head.get("ContentLength", 0))
+
+            if inicio is None and fim is None:
+                resp = client.get_object(Bucket=bucket, Key=chave_norm)
+                conteudo = resp["Body"].read()
+                return conteudo, len(conteudo) if total <= 0 else total
+
+            if inicio is None or fim is None or total <= 0 or inicio < 0 or fim < inicio or fim >= total:
+                raise RangeInvalidoError(total_bytes=max(0, total))
+
+            resp = client.get_object(Bucket=bucket, Key=chave_norm, Range=f"bytes={inicio}-{fim}")
+            return resp["Body"].read(), total
+
+        try:
+            return await asyncio.to_thread(_get_range)
+        except (EntregaExpiradaError, RangeInvalidoError, RecursoNaoEncontradoError):
+            raise
+        except ClientError as exc:
+            if self._eh_erro_nao_encontrado(exc):
+                raise RecursoNaoEncontradoError("Entrega temporária não encontrada em staging.") from exc
+            raise StorageIndisponivelError("Falha ao ler entrega temporária em staging.") from exc
+        except BotoCoreError as exc:
+            raise StorageIndisponivelError("Storage S3 inacessível para leitura de staging.") from exc
+
 
 class MockS3StorageBackend(StorageBackend):
     """Storage sintético em memória para DEV/testes (bloqueado em APP_ENV=production)."""
@@ -628,6 +734,48 @@ class MockS3StorageBackend(StorageBackend):
             "disponivel": True,
             "buckets": {resolver_nome_bucket(role, self._settings): True for role in BucketRole},
         }
+
+    async def mover_objeto_cog(
+        self,
+        *,
+        role_origem: BucketRole,
+        role_destino: BucketRole,
+        chave: str,
+    ) -> None:
+        _validar_pares_buckets_cog(role_origem, role_destino)
+        chave_norm = _normalizar_chave(chave)
+        objeto = self._buckets[role_origem].get(chave_norm)
+        if objeto is None:
+            raise RecursoNaoEncontradoError("Objeto COG não encontrado no bucket de origem.")
+        copia = _ObjetoMock(
+            conteudo=objeto.conteudo,
+            content_type=objeto.content_type,
+            metadata=dict(objeto.metadata),
+        )
+        self._buckets[role_destino][chave_norm] = copia
+        self._buckets[role_origem].pop(chave_norm, None)
+
+    async def obter_intervalo_bytes_staging(
+        self,
+        chave: str,
+        *,
+        inicio: int | None = None,
+        fim: int | None = None,
+    ) -> tuple[bytes, int]:
+        chave_norm = _normalizar_chave(chave)
+        objeto = self._buckets[BucketRole.STAGING].get(chave_norm)
+        if objeto is None:
+            raise RecursoNaoEncontradoError("Entrega temporária não encontrada em staging.")
+        _validar_metadado_expiracao_staging(objeto.metadata, chave_norm, usar_http_410=True)
+        total = len(objeto.conteudo)
+
+        if inicio is None and fim is None:
+            return objeto.conteudo, total
+
+        if inicio is None or fim is None or total <= 0 or inicio < 0 or fim < inicio or fim >= total:
+            raise RangeInvalidoError(total_bytes=total)
+
+        return objeto.conteudo[inicio : fim + 1], total
 
 
 _mock_storage_instancia: MockS3StorageBackend | None = None
