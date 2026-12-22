@@ -58,6 +58,7 @@ class _FakeDbAdmin:
         self.jobs = list(jobs or [])
         self.logs: list[LogAuditoria] = []
         self.alertas: list[AlertaSeguranca] = []
+        self.sqls_compilados: list[str] = []
         self.commits = 0
 
     def add(self, obj: Any) -> None:
@@ -87,7 +88,9 @@ class _FakeDbAdmin:
             return _FakeResult([], scalar_val="3.4.2-mock")
 
         sql_txt = str(stmt)
-        params = dict(stmt.compile(dialect=postgresql.dialect()).params)
+        compilado = stmt.compile(dialect=postgresql.dialect())
+        self.sqls_compilados.append(str(compilado))
+        params = dict(compilado.params)
 
         if "FROM usuarios" in sql_txt:
             if "count(" in sql_txt.lower():
@@ -534,5 +537,11 @@ async def test_reclassificacao_segura_movimentacao_buckets_etir_e_health() -> No
             assert "segredo-super-confidencial-nao-expor" not in texto_hd
             assert "postgresql+asyncpg://" not in texto_hd
             assert "http://tiler:8000" not in texto_hd
+
+            # Regressão PostgreSQL: FOR UPDATE precisa restringir a tabela cenas_stac (outer join lazy="joined")
+            sqls_lock = [s for s in db_fake.sqls_compilados if "FOR UPDATE" in s and "FROM cenas_stac" in s]
+            assert sqls_lock, "Esperava consulta SELECT ... FOR UPDATE sobre cenas_stac na reclassificação."
+            for sql_lock in sqls_lock:
+                assert sql_lock.rstrip().endswith("FOR UPDATE OF cenas_stac"), sql_lock
     finally:
         app.dependency_overrides.clear()

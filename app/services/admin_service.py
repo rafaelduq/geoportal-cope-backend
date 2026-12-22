@@ -863,7 +863,9 @@ async def reclassificar_cena_admin(
         origem_limpa = None
 
     cena = (
-        await db.execute(select(CenaStac).where(CenaStac.id == cena_id).with_for_update())
+        await db.execute(
+            select(CenaStac).where(CenaStac.id == cena_id).with_for_update(of=CenaStac)
+        )
     ).scalar_one_or_none()
     if cena is None:
         raise RecursoNaoEncontradoError("Cena não encontrada.")
