@@ -1071,19 +1071,16 @@ async def executar_download_entrega(
         raise JobEntregaNaoProntoError()
 
     try:
+        total_bytes = await storage.obter_tamanho_staging(job.staging_key)
         if range_header and range_header.strip():
-            # Obtém tamanho total antes de validar o intervalo Range
-            _, total_bytes = await storage.obter_intervalo_bytes_staging(
-                job.staging_key, inicio=None, fim=None
-            )
             inicio, fim = parsear_header_range(range_header, total_bytes)
-            conteudo, total_bytes = await storage.obter_intervalo_bytes_staging(
+            iterador = await storage.abrir_stream_staging(
                 job.staging_key, inicio=inicio, fim=fim
             )
             status_http = 206
             eh_continuacao = inicio > 0
         else:
-            conteudo, total_bytes = await storage.obter_intervalo_bytes_staging(
+            iterador = await storage.abrir_stream_staging(
                 job.staging_key, inicio=None, fim=None
             )
             inicio, fim = 0, max(0, total_bytes - 1)
@@ -1110,6 +1107,16 @@ async def executar_download_entrega(
         await db.commit()
         raise
 
+    tamanho_entregue = (fim - inicio + 1) if total_bytes > 0 else 0
+    sha256_valor = job.sha256_pacote
+    if not sha256_valor:
+        hasher = hashlib.sha256()
+        async for bloco in await storage.abrir_stream_staging(
+            job.staging_key, inicio=None, fim=None
+        ):
+            hasher.update(bloco)
+        sha256_valor = hasher.hexdigest()
+
     if not eh_continuacao:
         job.downloads_realizados = int(job.downloads_realizados or 0) + 1
         job.atualizado_em = agora
@@ -1118,9 +1125,9 @@ async def executar_download_entrega(
     nome_arquivo = f"{job.protocolo_entrega}.{extensao}"
     headers = {
         "Accept-Ranges": "bytes",
-        "Content-Length": str(len(conteudo)),
+        "Content-Length": str(tamanho_entregue),
         "Content-Disposition": f'attachment; filename="{nome_arquivo}"',
-        "X-Content-SHA256": str(job.sha256_pacote or hashlib.sha256(conteudo).hexdigest()),
+        "X-Content-SHA256": str(sha256_valor),
         "X-Marca-Dagua-Rastreio": job.marca_dagua_rastreio_id,
         "X-Content-Type-Options": "nosniff",
     }
@@ -1150,7 +1157,7 @@ async def executar_download_entrega(
         detalhes={
             "protocolo_entrega": job.protocolo_entrega,
             "status_http": status_http,
-            "bytes_entregues": len(conteudo),
+            "bytes_entregues": tamanho_entregue,
             "range_continuacao": eh_continuacao,
             "marca_dagua_rastreio_id": job.marca_dagua_rastreio_id,
         },
@@ -1163,4 +1170,4 @@ async def executar_download_entrega(
             settings=settings,
         )
     await db.commit()
-    return status_http, conteudo, headers, job.content_type
+    return status_http, iterador, headers, job.content_type

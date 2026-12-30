@@ -71,6 +71,12 @@ class Settings(BaseSettings):
     S3_STAGING_ACCESS_KEY: str = ""
     S3_STAGING_SECRET_KEY: str = ""
 
+    # Pool SQLAlchemy Async (defaults enxutos para baixo consumo de RAM)
+    DB_POOL_SIZE: int = 3
+    DB_MAX_OVERFLOW: int = 2
+    DB_POOL_RECYCLE: int = 300
+    DB_POOL_PRE_PING: bool = True
+
     # Serviços auxiliares (Etapas B2/B4)
     REDIS_URL: str = "redis://localhost:6379/0"
     TITILER_MODE: Literal["proxy", "mock"] = "mock"

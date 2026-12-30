@@ -1,11 +1,14 @@
 """Gatekeeper e proxy reverso autenticado de tiles XYZ, quicklooks e info raster COG."""
 
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack
 import re
 from typing import Any
 
 import httpx
 
 from app.core.config import Settings
+from app.core.http_client import CHUNK_BYTES, obter_http_client
 from app.core.exceptions import (
     RecursoNaoEncontradoError,
     RequisicaoInvalidaError,
@@ -93,13 +96,18 @@ async def obter_tile_png(
     rescale: str | None,
     storage: StorageBackend,
     settings: Settings,
-) -> bytes:
+) -> AsyncIterator[bytes]:
     validar_coordenadas_tile(z, x, y)
     params_raster = validar_parametros_raster(bidx=bidx, rescale=rescale)
     role = validar_segregacao_bucket(cena.classificacao, cena.cog_bucket, settings)
 
     if settings.TITILER_MODE == "mock":
-        return gerar_png_sintetico(f"tile|{cena.id}|{z}|{x}|{y}", largura=256, altura=256)
+        png = gerar_png_sintetico(f"tile|{cena.id}|{z}|{x}|{y}", largura=256, altura=256)
+
+        async def _stream_mock() -> AsyncIterator[bytes]:
+            yield png
+
+        return _stream_mock()
 
     url_presignada = await storage.gerar_url_presignada_interna(
         role,
@@ -109,15 +117,60 @@ async def obter_tile_png(
     endpoint = f"{settings.TITILER_INTERNAL_URL.rstrip('/')}/cog/tiles/WebMercatorQuad/{z}/{x}/{y}.png"
     params = {"url": url_presignada, **params_raster}
 
+    stack = AsyncExitStack()
+    resp: httpx.Response | None = None
     try:
-        async with httpx.AsyncClient(timeout=settings.TITILER_TIMEOUT_SECONDS) as client:
-            resp = await client.get(endpoint, params=params)
+        client = await stack.enter_async_context(
+            obter_http_client(settings.TITILER_TIMEOUT_SECONDS)
+        )
+        if hasattr(client, "stream"):
+            resp = await stack.enter_async_context(
+                client.stream("GET", endpoint, params=params)
+            )
+            if resp.status_code != 200:
+                raise TileServicoIndisponivelError()
+
+            iter_bytes = resp.aiter_bytes(CHUNK_BYTES)
+            prefixo = bytearray()
+            async for chunk in iter_bytes:
+                if chunk:
+                    prefixo.extend(chunk)
+                    if len(prefixo) >= 8:
+                        break
+            if not bytes(prefixo).startswith(b"\x89PNG"):
+                raise TileServicoIndisponivelError()
+
+            async def _stream_proxy() -> AsyncIterator[bytes]:
+                try:
+                    if prefixo:
+                        yield bytes(prefixo)
+                    async for chunk in iter_bytes:
+                        if chunk:
+                            yield chunk
+                except httpx.HTTPError:
+                    return
+                finally:
+                    await stack.aclose()
+
+            return _stream_proxy()
+
+        resp = await client.get(endpoint, params=params)
         if resp.status_code != 200 or not resp.content.startswith(b"\x89PNG"):
             raise TileServicoIndisponivelError()
-        return resp.content
+        dados = resp.content
+
+        async def _stream_fallback() -> AsyncIterator[bytes]:
+            try:
+                yield dados
+            finally:
+                await stack.aclose()
+
+        return _stream_fallback()
     except TileServicoIndisponivelError:
+        await stack.aclose()
         raise
     except httpx.HTTPError as exc:
+        await stack.aclose()
         # Mensagem fixa em pt-BR: nunca interpolar exceção httpx contendo URL interna/assinada.
         raise TileServicoIndisponivelError() from exc
 
@@ -148,7 +201,7 @@ async def obter_quicklook_png(
     )
     endpoint = f"{settings.TITILER_INTERNAL_URL.rstrip('/')}/cog/preview.png"
     try:
-        async with httpx.AsyncClient(timeout=settings.TITILER_TIMEOUT_SECONDS) as client:
+        async with obter_http_client(settings.TITILER_TIMEOUT_SECONDS) as client:
             resp = await client.get(endpoint, params={"url": url_presignada, "max_size": "512"})
         if resp.status_code != 200 or not resp.content.startswith(b"\x89PNG"):
             raise TileServicoIndisponivelError()
@@ -186,7 +239,7 @@ async def obter_info_raster(
     )
     endpoint = f"{settings.TITILER_INTERNAL_URL.rstrip('/')}/cog/info"
     try:
-        async with httpx.AsyncClient(timeout=settings.TITILER_TIMEOUT_SECONDS) as client:
+        async with obter_http_client(settings.TITILER_TIMEOUT_SECONDS) as client:
             resp = await client.get(endpoint, params={"url": url_presignada})
         if resp.status_code != 200:
             raise TileServicoIndisponivelError()

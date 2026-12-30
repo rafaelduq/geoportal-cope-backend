@@ -1,5 +1,6 @@
 """Ponto de entrada FastAPI do Geoportal do COPE."""
 
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Request
@@ -10,14 +11,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.router import api_v1_router
 from app.core.config import get_settings
-from app.core.database import get_db
+from app.core.database import engine, get_db
 from app.core.exceptions import ErroSegurancaGeoportal
+from app.core.http_client import encerrar_http_client, iniciar_http_client
 from app.services.connectors import get_space_connector
 from app.services.storage_service import get_storage_service
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        await iniciar_http_client(settings.TITILER_TIMEOUT_SECONDS)
+        try:
+            yield
+        finally:
+            await encerrar_http_client()
+            await engine.dispose()
+
     app = FastAPI(
         title=settings.APP_NAME,
         version="0.4.0",
@@ -27,6 +39,7 @@ def create_app() -> FastAPI:
             "Console ADMIN, Higiene de Contas, Reclassificação Segura e Exportação ETIR)."
         ),
         debug=settings.DEBUG,
+        lifespan=lifespan,
     )
 
     app.add_middleware(

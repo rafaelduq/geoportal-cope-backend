@@ -1,25 +1,23 @@
 # HANDOFF — Geoportal do COPE (Backend)
 
 ## 1. Estado Atual
-- **Etapa:** B4 (`0.4.0`) + Zona 2 (PostGIS + MinIO + TiTiler) validadas no Railway. Último commit publicado: `6a85c51`.
-- **WIP (não commitado):** `scripts/__init__.py` e `scripts/seed_revisitas.py` (CLI fora do boot; `app/main.py` e `app/seed.py` intactos).
-  - Uso: `python -m scripts.seed_revisitas [--dry-run] [--limpar]`.
-  - 15 cenas `REV-{DF,AM,FN,RJ}-NN` (3–4 revisitas/região; SAR/ÓPTICO/MSI; ABERTA/RESTRITA com `origem_restricao`), upsert por `stac_id`.
-  - Em `S3_STORAGE_MODE=s3`: GeoTIFF EPSG:4326 256×256 RGB uint8 tiled (stdlib `struct`) + PNG no bucket segregado; SHA-256 calculado sobre bytes relidos do storage. Cliente via `Boto3S3StorageBackend._obter_client` (sem alterar `storage_service.py`).
-  - `--limpar`: só `REV-%`; cenas com vínculos em `pedidos_imageamento`/`jobs_entrega` são preservadas e listadas (exit 3). `SINTETICO-BR-*` nunca tocadas.
+- **Etapa:** B4 (`0.4.0`) + Zona 2 (PostGIS + MinIO + TiTiler) validadas no Railway (`athletic-stillness` / `production`). Último commit publicado: `9c51be1` (`6a85c51` anterior).
+- **Perfil de baixo consumo de RAM aplicado em `production` (2026-12-30):**
+  - `titiler-cog`: `WEB_CONCURRENCY=1`, `WORKERS_PER_CORE=1`, `MAX_WORKERS=1`, `GDAL_CACHEMAX=32`, `VSI_CACHE=TRUE`, `VSI_CACHE_SIZE=67108864`, `GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR`, `GDAL_HTTP_MERGE_CONSECUTIVE_RANGES=YES`, `MALLOC_ARENA_MAX=2`. App Sleeping (`sleepApplication: true`) já ativo. Sem domínio público/TCP proxy.
+  - `geoportal-cope-backend`: `MALLOC_ARENA_MAX=2`, `S3_STORAGE_MODE=s3`. App Sleeping (`sleepApplication: true`) já ativo.
+- **WIP local (não commitado):** `scripts/__init__.py` e `scripts/seed_revisitas.py` (conforme etapa anterior).
 - Contratos preservados: 3 perfis, fail-closed, envelope 0,5°, segregação ADMIN, auditoria append-only, conector `mock`.
 
 ## 2. Validações Executadas
-- `py_compile` OK; `import scripts.seed_revisitas` OK.
-- `python -m scripts.seed_revisitas --dry-run` → 15 cenas, 196902 B cada, exit 0.
-- `.venv/bin/pytest -q` → `64 passed, 5 skipped`.
-- NÃO executado: upsert real no banco/MinIO; leitura do GeoTIFF em GDAL/TiTiler (sem GDAL/PIL/rasterio locais).
+- `accept-deploy` em `production` (patch `61d7592b-26e0-408b-a40d-bfe4802af8e8`) — apenas `titiler-cog` e `geoportal-cope-backend` alterados.
+- `titiler-cog` deploy `59723421-99e6-40ef-a72f-7106c29e670e` → `SUCCESS` (us-west2, interno).
+- `geoportal-cope-backend` deploy `ceaead99-0bf5-43c1-8302-364b04005e9d` → `SUCCESS` (us-west2).
+- `GET https://geoportal-cope-backend-production.up.railway.app/health` → `HTTP 200`, `banco_postgis: ok`, `storage_s3.modo: s3`, `disponivel: true` (todos os 4 buckets OK).
 
 ## 3. Pendências e Riscos
-- Validar o GeoTIFF no TiTiler (`/cog/info`) e o Swipe após rodar com `S3_STORAGE_MODE=s3` (precisa `DATABASE_URL`, `S3_ENDPOINT_URL`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`).
-- Seed base precisa existir (sistemas `COPE-SAR-X1`, `COPE-OPT-BR1`, `COPE-MSI-AMZ1`).
-- Em modo `mock` o script grava só no banco (objetos não persistem).
+- Logs detalhados de inicialização não foram expostos por uma tool específica neste MCP; validar logs no dashboard/CLI se quiser confirmar número de workers do uvicorn/gunicorn no `titiler-cog`.
+- Validar GeoTIFF das cenas `REV-*` no TiTiler (`/cog/info`) e seguir B5 (frontend).
 - `docker-compose.yml` ainda aponta `minio/minio:latest` (migrar para `pgsty/minio`).
 
 ## 4. Próximo Passo
-- Rodar o script contra o ambiente com S3 real, conferir `/cog/info` e tiles das cenas `REV-*`; depois seguir B5 (frontend).
+- Confirmar no dashboard do Railway a redução de RAM ociosa/em uso de `titiler-cog` e `geoportal-cope-backend`; depois prosseguir com validação `/cog/info` e B5.

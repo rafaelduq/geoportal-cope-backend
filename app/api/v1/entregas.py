@@ -3,6 +3,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import extrair_contexto_requisicao, get_current_active_user
@@ -189,7 +190,7 @@ async def baixar_entrega(
 ) -> Response:
     correlation_id, ip_origem, user_agent = extrair_contexto_requisicao(request)
     storage = get_storage_service(settings)
-    status_http, conteudo, headers, content_type = await executar_download_entrega(
+    status_http, iterador, headers, content_type = await executar_download_entrega(
         db,
         job_id=job_id,
         usuario=usuario,
@@ -200,8 +201,8 @@ async def baixar_entrega(
         ip_origem=ip_origem,
         user_agent=user_agent,
     )
-    return Response(
-        content=conteudo,
+    return StreamingResponse(
+        iterador,
         status_code=status_http,
         media_type=content_type,
         headers=headers,

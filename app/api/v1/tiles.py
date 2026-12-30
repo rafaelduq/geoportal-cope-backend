@@ -4,6 +4,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -276,7 +277,7 @@ async def obter_tile(
         detalhes_extra={"z": z, "x": x, "y": y},
     )
     storage = get_storage_service(settings)
-    conteudo = await obter_tile_png(
+    iterador = await obter_tile_png(
         cena=cena,
         z=z,
         x=x,
@@ -306,8 +307,8 @@ async def obter_tile(
     )
     await db.commit()
 
-    return Response(
-        content=conteudo,
+    return StreamingResponse(
+        iterador,
         media_type="image/png",
         headers=headers_cache_seguro(cena.classificacao),
     )

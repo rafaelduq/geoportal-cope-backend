@@ -6,6 +6,7 @@ import math
 import struct
 import zlib
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
@@ -253,6 +254,30 @@ class StorageBackend(ABC):
         fim: int | None = None,
     ) -> tuple[bytes, int]:
         """Lê bytes (completos ou intervalo inclusivo) de staging-deliveries validando TTL (410)."""
+
+    async def obter_tamanho_staging(self, chave: str) -> int:
+        """Obtém tamanho total em bytes em staging-deliveries validando TTL (410)."""
+        _, total = await self.obter_intervalo_bytes_staging(chave, inicio=None, fim=None)
+        return total
+
+    async def abrir_stream_staging(
+        self,
+        chave: str,
+        *,
+        inicio: int | None = None,
+        fim: int | None = None,
+        chunk_bytes: int = 65536,
+    ) -> AsyncIterator[bytes]:
+        """Retorna stream em chunks de staging-deliveries validando TTL (410)."""
+        conteudo, _ = await self.obter_intervalo_bytes_staging(
+            chave, inicio=inicio, fim=fim
+        )
+
+        async def _iter() -> AsyncIterator[bytes]:
+            for pos in range(0, len(conteudo), chunk_bytes):
+                yield conteudo[pos : pos + chunk_bytes]
+
+        return _iter()
 
 
 class Boto3S3StorageBackend(StorageBackend):
@@ -567,6 +592,75 @@ class Boto3S3StorageBackend(StorageBackend):
             raise StorageIndisponivelError("Falha ao ler entrega temporária em staging.") from exc
         except BotoCoreError as exc:
             raise StorageIndisponivelError("Storage S3 inacessível para leitura de staging.") from exc
+
+    async def obter_tamanho_staging(self, chave: str) -> int:
+        chave_norm = _normalizar_chave(chave)
+
+        def _head() -> int:
+            client, bucket = self._obter_client(BucketRole.STAGING)
+            head = client.head_object(Bucket=bucket, Key=chave_norm)
+            _validar_metadado_expiracao_staging(head.get("Metadata", {}), chave_norm, usar_http_410=True)
+            return int(head.get("ContentLength", 0))
+
+        try:
+            return await asyncio.to_thread(_head)
+        except (EntregaExpiradaError, RangeInvalidoError, RecursoNaoEncontradoError):
+            raise
+        except ClientError as exc:
+            if self._eh_erro_nao_encontrado(exc):
+                raise RecursoNaoEncontradoError("Entrega temporária não encontrada em staging.") from exc
+            raise StorageIndisponivelError("Falha ao consultar entrega temporária em staging.") from exc
+        except BotoCoreError as exc:
+            raise StorageIndisponivelError("Storage S3 inacessível para consulta de staging.") from exc
+
+    async def abrir_stream_staging(
+        self,
+        chave: str,
+        *,
+        inicio: int | None = None,
+        fim: int | None = None,
+        chunk_bytes: int = 65536,
+    ) -> AsyncIterator[bytes]:
+        chave_norm = _normalizar_chave(chave)
+
+        def _abrir() -> Any:
+            client, bucket = self._obter_client(BucketRole.STAGING)
+            head = client.head_object(Bucket=bucket, Key=chave_norm)
+            _validar_metadado_expiracao_staging(head.get("Metadata", {}), chave_norm, usar_http_410=True)
+            total = int(head.get("ContentLength", 0))
+
+            if inicio is None and fim is None:
+                resp = client.get_object(Bucket=bucket, Key=chave_norm)
+                return resp["Body"]
+
+            if inicio is None or fim is None or total <= 0 or inicio < 0 or fim < inicio or fim >= total:
+                raise RangeInvalidoError(total_bytes=max(0, total))
+
+            resp = client.get_object(Bucket=bucket, Key=chave_norm, Range=f"bytes={inicio}-{fim}")
+            return resp["Body"]
+
+        try:
+            body = await asyncio.to_thread(_abrir)
+        except (EntregaExpiradaError, RangeInvalidoError, RecursoNaoEncontradoError):
+            raise
+        except ClientError as exc:
+            if self._eh_erro_nao_encontrado(exc):
+                raise RecursoNaoEncontradoError("Entrega temporária não encontrada em staging.") from exc
+            raise StorageIndisponivelError("Falha ao ler entrega temporária em staging.") from exc
+        except BotoCoreError as exc:
+            raise StorageIndisponivelError("Storage S3 inacessível para leitura de staging.") from exc
+
+        async def _stream() -> AsyncIterator[bytes]:
+            try:
+                while True:
+                    bloco = await asyncio.to_thread(body.read, chunk_bytes)
+                    if not bloco:
+                        break
+                    yield bloco
+            finally:
+                await asyncio.to_thread(body.close)
+
+        return _stream()
 
 
 class MockS3StorageBackend(StorageBackend):
