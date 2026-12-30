@@ -27,47 +27,79 @@ services:
       - .env
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-cope}:${POSTGRES_PASSWORD:-cope_dev_pass}@db:5432/${POSTGRES_DB:-geoportal_cope}
+      S3_ENDPOINT_URL: ${S3_INTERNAL_ENDPOINT_URL:-http://s3-storage:8333}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-cope_dev_access_key}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-cope_dev_secret_key}
     ports:
       - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
+      s3-storage:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
 
-  minio:
-    image: minio/minio:latest
-    container_name: geoportal-cope-minio
+  s3-storage:
+    image: chrislusf/seaweedfs:latest
+    container_name: geoportal-cope-s3
     restart: unless-stopped
-    command: server /data --console-address ":9001"
+    # Sem portas expostas no host: acessível apenas na rede interna Docker em http://s3-storage:8333
     environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin}
-    ports:
-      - "9000:9000"
-      - "9001:9001"
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-cope_dev_access_key}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-cope_dev_secret_key}
     volumes:
-      - miniodata:/data
+      - seaweeddata:/data
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        mkdir -p /etc/seaweedfs
+        printf '{"identities":[{"name":"cope-backend","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","List","Tagging","Write"]}]}\n' "$${S3_ACCESS_KEY}" "$${S3_SECRET_KEY}" > /etc/seaweedfs/s3.json
+        exec weed server -dir=/data -ip=s3-storage -ip.bind=0.0.0.0 -filer=true -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+    healthcheck:
+      test: [ "CMD-SHELL", "nc -z 127.0.0.1 9333 && nc -z 127.0.0.1 8888 && nc -z 127.0.0.1 8333" ]
+      interval: 5s
+      timeout: 5s
+      retries: 15
 
-  minio-init:
-    image: minio/mc:latest
-    container_name: geoportal-cope-minio-init
+  s3-init:
+    image: chrislusf/seaweedfs:latest
+    container_name: geoportal-cope-s3-init
+    restart: "no"
     depends_on:
-      - minio
+      s3-storage:
+        condition: service_healthy
     environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin}
-    entrypoint: >
-      /bin/sh -c "
-      until mc alias set local http://minio:9000 $${MINIO_ROOT_USER} $${MINIO_ROOT_PASSWORD}; do sleep 2; done;
-      mc mb --ignore-existing local/${S3_BUCKET_QUARANTINE:-quarantine};
-      mc mb --ignore-existing local/${S3_BUCKET_COG_ABERTA:-cog-aberta};
-      mc mb --ignore-existing local/${S3_BUCKET_COG_RESTRITA:-cog-restrita};
-      mc mb --ignore-existing local/${S3_BUCKET_STAGING:-staging-deliveries};
-      mc anonymous set none local/${S3_BUCKET_QUARANTINE:-quarantine};
-      mc anonymous set none local/${S3_BUCKET_COG_ABERTA:-cog-aberta};
-      mc anonymous set none local/${S3_BUCKET_COG_RESTRITA:-cog-restrita};
-      mc anonymous set none local/${S3_BUCKET_STAGING:-staging-deliveries};
-      mc ilm rule add --expire-days 2 local/${S3_BUCKET_STAGING:-staging-deliveries} || true;
-      "
+      BUCKET_QUARANTINE: ${S3_QUARANTINE_BUCKET_NAME:-${S3_BUCKET_QUARANTINE:-quarantine}}
+      BUCKET_COG_ABERTA: ${S3_COG_ABERTA_BUCKET_NAME:-${S3_BUCKET_COG_ABERTA:-cog-aberta}}
+      BUCKET_COG_RESTRITA: ${S3_COG_RESTRITA_BUCKET_NAME:-${S3_BUCKET_COG_RESTRITA:-cog-restrita}}
+      BUCKET_STAGING: ${S3_STAGING_BUCKET_NAME:-${S3_BUCKET_STAGING:-staging-deliveries}}
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        for i in $(seq 1 30); do
+          if echo "s3.bucket.list" | weed shell -master=s3-storage:9333 -filer=s3-storage:8888 >/tmp/buckets.txt 2>/dev/null; then
+            break
+          fi
+          sleep 2
+        done
+        existentes="$$(sed 's/^[>[:space:]]*//; s/[[:space:]]*$$//' /tmp/buckets.txt || true)"
+        for b in "$${BUCKET_QUARANTINE}" "$${BUCKET_COG_ABERTA}" "$${BUCKET_COG_RESTRITA}" "$${BUCKET_STAGING}"; do
+          if printf '%s\n' "$${existentes}" | grep -Fx "$$b" >/dev/null 2>&1; then
+            echo "[s3-init] bucket '$$b' já existe."
+          else
+            echo "[s3-init] criando bucket privado '$$b'..."
+            echo "s3.bucket.create -name $$b" | weed shell -master=s3-storage:9333 -filer=s3-storage:8888
+          fi
+        done
+        final="$$(echo "s3.bucket.list" | weed shell -master=s3-storage:9333 -filer=s3-storage:8888 | sed 's/^[>[:space:]]*//; s/[[:space:]]*$$//')"
+        for b in "$${BUCKET_QUARANTINE}" "$${BUCKET_COG_ABERTA}" "$${BUCKET_COG_RESTRITA}" "$${BUCKET_STAGING}"; do
+          printf '%s\n' "$${final}" | grep -Fx "$$b" >/dev/null 2>&1 || { echo "[s3-init] ERRO: bucket '$$b' ausente." >&2; exit 1; }
+        done
+        echo "[s3-init] 4 buckets privados confirmados."
 
   tiler:
     image: ghcr.io/developmentseed/titiler:latest
@@ -77,8 +109,9 @@ services:
     environment:
       PORT: "8000"
     depends_on:
-      - minio
+      s3-storage:
+        condition: service_healthy
 
 volumes:
   pgdata:
-  miniodata:
+  seaweeddata:

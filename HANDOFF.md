@@ -1,23 +1,23 @@
 # HANDOFF — Geoportal do COPE (Backend)
 
 ## 1. Estado Atual
-- **Etapa:** B4 (`0.4.0`) + Zona 2 (PostGIS + MinIO + TiTiler) validadas no Railway (`athletic-stillness` / `production`). Último commit publicado: `9c51be1` (`6a85c51` anterior).
-- **Perfil de baixo consumo de RAM aplicado em `production` (2026-12-30):**
-  - `titiler-cog`: `WEB_CONCURRENCY=1`, `WORKERS_PER_CORE=1`, `MAX_WORKERS=1`, `GDAL_CACHEMAX=32`, `VSI_CACHE=TRUE`, `VSI_CACHE_SIZE=67108864`, `GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR`, `GDAL_HTTP_MERGE_CONSECUTIVE_RANGES=YES`, `MALLOC_ARENA_MAX=2`. App Sleeping (`sleepApplication: true`) já ativo. Sem domínio público/TCP proxy.
-  - `geoportal-cope-backend`: `MALLOC_ARENA_MAX=2`, `S3_STORAGE_MODE=s3`. App Sleeping (`sleepApplication: true`) já ativo.
-- **WIP local (não commitado):** `scripts/__init__.py` e `scripts/seed_revisitas.py` (conforme etapa anterior).
-- Contratos preservados: 3 perfis, fail-closed, envelope 0,5°, segregação ADMIN, auditoria append-only, conector `mock`.
+- **Etapa:** Migração de storage em `production` (`athletic-stillness` / `30d43af6-a7d9-432f-8812-86e666fc8e5e`) **100% concluída**: `minio-storage` e `minio-data` removidos definitivamente; **4 Railway Storage Buckets privados** (`sjc`, `urlStyle: virtual`, `REGION: auto`) ativos.
+- **Serviços ativos (4):**
+  - `geoportal-cope-backend` (`7cbd9951-63b6-4193-8128-780c5720b2fe`, `SUCCESS`, intocado neste passo).
+  - `titiler-cog` (`8297d97a-b49a-489d-af77-47a5711abd16`, `SUCCESS`, privado `Domains: none` / `TCP proxies: none`, `sleepApplication: true`, perfil enxuto de RAM aplicado).
+  - `postgis-db` (`ebdca0ab-08d1-4e2b-ad9e-226cc50fb236`, `SUCCESS`, volume `postgis-data` 5000 MB).
+  - `geoportal-cope` (`6543a8b2-c358-4a11-b84c-7c55bd9f2100`, `SUCCESS`).
+- **Buckets (4):** `quarantine` (`quarantine-sbn7nkygcqey8v`), `cog-aberta` (`cog-aberta-psezuestdezczu`), `cog-restrita` (`cog-restrita-ftwcn7vnwtzu`), `staging-deliveries` (`staging-deliveries-90hev6`).
 
 ## 2. Validações Executadas
-- `accept-deploy` em `production` (patch `61d7592b-26e0-408b-a40d-bfe4802af8e8`) — apenas `titiler-cog` e `geoportal-cope-backend` alterados.
-- `titiler-cog` deploy `59723421-99e6-40ef-a72f-7106c29e670e` → `SUCCESS` (us-west2, interno).
-- `geoportal-cope-backend` deploy `ceaead99-0bf5-43c1-8302-364b04005e9d` → `SUCCESS` (us-west2).
-- `GET https://geoportal-cope-backend-production.up.railway.app/health` → `HTTP 200`, `banco_postgis: ok`, `storage_s3.modo: s3`, `disponivel: true` (todos os 4 buckets OK).
+- Remoção confirmada via `describe-environment`: `Services (4)`, `Volumes (1: postgis-data)`, `Buckets (4)`; `minio-storage` e `minio-data` ausentes.
+- `GET /health` pós-remoção → `HTTP 200`, `banco_postgis: ok`, `storage_s3.modo: s3`, `disponivel: true`, 4/4 buckets `true`.
+- Tile `REV-RJ-01` via proxy autenticado pós-redeploy do `titiler-cog` → `info=200`, `tile=200` (`937B`, PNG válido).
+- Validação anterior (mesmo deployment do backend): `RESTRITA` (`REV-RJ-04`) `200`, `ADMIN` em `RESTRITA` `403`, reclassificação ida/volta `200` com SHA-256, entrega `staging-deliveries` `200`/`206` com `Accept-Ranges: bytes` e `X-Content-SHA256`.
 
 ## 3. Pendências e Riscos
-- Logs detalhados de inicialização não foram expostos por uma tool específica neste MCP; validar logs no dashboard/CLI se quiser confirmar número de workers do uvicorn/gunicorn no `titiler-cog`.
-- Validar GeoTIFF das cenas `REV-*` no TiTiler (`/cog/info`) e seguir B5 (frontend).
-- `docker-compose.yml` ainda aponta `minio/minio:latest` (migrar para `pgsty/minio`).
+- **WIP local ainda não commitado em `origin/main`:** `app/core/config.py`, `app/services/storage_service.py`, `tests/test_storage_service.py`, `docker-compose.yml`, `.env.example`, `HANDOFF.md`. Commitar/pushar para manter deploys futuros via GitHub alinhados com `production`.
+- **App Sleeping + Rede Privada no `titiler-cog`:** habilitado (`sleepApplication: true`). Na 1ª requisição após hibernação, o *cold boot* pode devolver `502` enquanto o container sobe (~2–3s); opcionalmente adicionar 1 retry curto em `tile_proxy_service.py` ao commitar o WIP.
 
 ## 4. Próximo Passo
-- Confirmar no dashboard do Railway a redução de RAM ociosa/em uso de `titiler-cog` e `geoportal-cope-backend`; depois prosseguir com validação `/cog/info` e B5.
+- Commitar e enviar o WIP local para `origin/main` (e prosseguir com Etapa B5 / frontend).

@@ -92,12 +92,21 @@ def gerar_png_sintetico(semente: str, largura: int = 64, altura: int = 64) -> by
 def resolver_nome_bucket(role: BucketRole, settings: Settings) -> str:
     """Resolve o nome físico do bucket configurado por variáveis de ambiente."""
     mapa = {
-        BucketRole.QUARANTINE: settings.S3_BUCKET_QUARANTINE,
-        BucketRole.COG_ABERTA: settings.S3_BUCKET_COG_ABERTA,
-        BucketRole.COG_RESTRITA: settings.S3_BUCKET_COG_RESTRITA,
-        BucketRole.STAGING: settings.S3_BUCKET_STAGING,
+        BucketRole.QUARANTINE: (settings.S3_QUARANTINE_BUCKET_NAME or "").strip()
+        or (settings.S3_BUCKET_QUARANTINE or "").strip(),
+        BucketRole.COG_ABERTA: (settings.S3_COG_ABERTA_BUCKET_NAME or "").strip()
+        or (settings.S3_BUCKET_COG_ABERTA or "").strip(),
+        BucketRole.COG_RESTRITA: (settings.S3_COG_RESTRITA_BUCKET_NAME or "").strip()
+        or (settings.S3_BUCKET_COG_RESTRITA or "").strip(),
+        BucketRole.STAGING: (settings.S3_STAGING_BUCKET_NAME or "").strip()
+        or (settings.S3_BUCKET_STAGING or "").strip(),
     }
-    return mapa[role]
+    nome = mapa[role]
+    if not nome:
+        raise StorageIndisponivelError(
+            "Nome do bucket S3 não configurado para o papel solicitado (fail-closed)."
+        )
+    return nome
 
 
 def validar_segregacao_bucket(
@@ -108,9 +117,17 @@ def validar_segregacao_bucket(
     """Valida fail-closed o casamento estrito entre classificação da cena e bucket COG."""
     classif_val = classificacao.value if hasattr(classificacao, "value") else str(classificacao)
     bucket_limpo = (bucket_nome or "").strip()
+    bucket_aberta = resolver_nome_bucket(BucketRole.COG_ABERTA, settings)
+    bucket_restrita = resolver_nome_bucket(BucketRole.COG_RESTRITA, settings)
+
+    if bucket_aberta == bucket_restrita:
+        raise AcessoNegadoError(
+            "Configuração insegura (fail-closed): buckets cog-aberta e cog-restrita não podem compartilhar o mesmo nome.",
+            codigo_erro="VIOLACAO_SEGREGACAO_BUCKET",
+        )
 
     if classif_val == ClassificacaoCena.ABERTA.value:
-        if bucket_limpo != settings.S3_BUCKET_COG_ABERTA:
+        if bucket_limpo != bucket_aberta:
             raise AcessoNegadoError(
                 "Violação de segregação de buckets: cena ABERTA deve residir exclusivamente no bucket cog-aberta.",
                 codigo_erro="VIOLACAO_SEGREGACAO_BUCKET",
@@ -118,7 +135,7 @@ def validar_segregacao_bucket(
         return BucketRole.COG_ABERTA
 
     if classif_val == ClassificacaoCena.RESTRITA.value:
-        if bucket_limpo != settings.S3_BUCKET_COG_RESTRITA:
+        if bucket_limpo != bucket_restrita:
             raise AcessoNegadoError(
                 "Violação de segregação de buckets: cena RESTRITA deve residir exclusivamente no bucket cog-restrita.",
                 codigo_erro="VIOLACAO_SEGREGACAO_BUCKET",
@@ -281,7 +298,7 @@ class StorageBackend(ABC):
 
 
 class Boto3S3StorageBackend(StorageBackend):
-    """Adaptador S3-compatível real (MinIO on-premises, Ceph ou Railway Native Buckets)."""
+    """Adaptador S3-compatível real (Railway Storage Buckets na nuvem e SeaweedFS local/on-premises)."""
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
@@ -294,22 +311,40 @@ class Boto3S3StorageBackend(StorageBackend):
             BucketRole.COG_RESTRITA: "S3_COG_RESTRITA",
             BucketRole.STAGING: "S3_STAGING",
         }[role]
-        endpoint = (getattr(self._settings, f"{prefixo}_ENDPOINT_URL") or self._settings.S3_ENDPOINT_URL).strip()
-        access_key = (getattr(self._settings, f"{prefixo}_ACCESS_KEY") or self._settings.S3_ACCESS_KEY).strip()
-        secret_key = (getattr(self._settings, f"{prefixo}_SECRET_KEY") or self._settings.S3_SECRET_KEY).strip()
+        bucket_nome = resolver_nome_bucket(role, self._settings)
+        endpoint = (getattr(self._settings, f"{prefixo}_ENDPOINT_URL", "") or "").strip() or (
+            self._settings.S3_ENDPOINT_URL or ""
+        ).strip()
+        access_key = (getattr(self._settings, f"{prefixo}_ACCESS_KEY", "") or "").strip() or (
+            self._settings.S3_ACCESS_KEY or ""
+        ).strip()
+        secret_key = (getattr(self._settings, f"{prefixo}_SECRET_KEY", "") or "").strip() or (
+            self._settings.S3_SECRET_KEY or ""
+        ).strip()
+        region = (getattr(self._settings, f"{prefixo}_REGION", "") or "").strip() or (
+            self._settings.S3_REGION or ""
+        ).strip()
+        addressing_style = (
+            (getattr(self._settings, f"{prefixo}_ADDRESSING_STYLE", "") or "").strip()
+            or (self._settings.S3_ADDRESSING_STYLE or "").strip()
+        ).lower()
 
-        if not endpoint or not access_key or not secret_key:
+        if not bucket_nome or not endpoint or not access_key or not secret_key or not region:
             raise StorageIndisponivelError(
                 "Credenciais do storage S3 não configuradas para o papel solicitado (fail-closed)."
             )
+        if addressing_style not in {"path", "virtual"}:
+            raise StorageIndisponivelError(
+                "Estilo de endereçamento S3 inválido para o papel solicitado (fail-closed)."
+            )
 
         return _CredenciaisBucket(
-            bucket_nome=resolver_nome_bucket(role, self._settings),
+            bucket_nome=bucket_nome,
             endpoint_url=endpoint,
             access_key=access_key,
             secret_key=secret_key,
-            region=self._settings.S3_REGION,
-            addressing_style=self._settings.S3_ADDRESSING_STYLE,
+            region=region,
+            addressing_style=addressing_style,
         )
 
     def _obter_client(self, role: BucketRole) -> tuple[Any, str]:
@@ -530,24 +565,47 @@ class Boto3S3StorageBackend(StorageBackend):
         def _move() -> None:
             client_origem, bucket_origem = self._obter_client(role_origem)
             client_destino, bucket_destino = self._obter_client(role_destino)
-            resp = client_origem.get_object(Bucket=bucket_origem, Key=chave_norm)
-            corpo = resp["Body"].read()
-            content_type = resp.get("ContentType") or "application/octet-stream"
-            metadata = dict(resp.get("Metadata") or {})
+            try:
+                resp_origem = client_origem.get_object(Bucket=bucket_origem, Key=chave_norm)
+                corpo_origem = resp_origem["Body"].read()
+            except ClientError as exc:
+                if self._eh_erro_nao_encontrado(exc):
+                    raise RecursoNaoEncontradoError("Objeto COG não encontrado no bucket de origem.") from exc
+                raise StorageIndisponivelError(
+                    "Falha ao ler objeto no bucket COG de origem durante reclassificação."
+                ) from exc
+
+            sha256_origem = hashlib.sha256(corpo_origem).hexdigest()
+            content_type = resp_origem.get("ContentType") or "application/octet-stream"
+            metadata = dict(resp_origem.get("Metadata") or {})
+
             client_destino.put_object(
                 Bucket=bucket_destino,
                 Key=chave_norm,
-                Body=corpo,
+                Body=corpo_origem,
                 ContentType=content_type,
                 Metadata=metadata,
             )
+
+            resp_destino = client_destino.get_object(Bucket=bucket_destino, Key=chave_norm)
+            corpo_destino = resp_destino["Body"].read()
+            sha256_destino = hashlib.sha256(corpo_destino).hexdigest()
+            if sha256_destino != sha256_origem:
+                try:
+                    client_destino.delete_object(Bucket=bucket_destino, Key=chave_norm)
+                except (BotoCoreError, ClientError):
+                    pass
+                raise StorageIndisponivelError(
+                    "Integridade SHA-256 divergente ao mover objeto entre buckets COG (origem preservada)."
+                )
+
             client_origem.delete_object(Bucket=bucket_origem, Key=chave_norm)
 
         try:
             await asyncio.to_thread(_move)
+        except (RecursoNaoEncontradoError, StorageIndisponivelError):
+            raise
         except ClientError as exc:
-            if self._eh_erro_nao_encontrado(exc):
-                raise RecursoNaoEncontradoError("Objeto COG não encontrado no bucket de origem.") from exc
             raise StorageIndisponivelError(
                 "Falha ao mover objeto entre os buckets segregados COG."
             ) from exc

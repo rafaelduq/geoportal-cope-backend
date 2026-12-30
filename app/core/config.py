@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     S3_REGION: str = "us-east-1"
     S3_ADDRESSING_STYLE: Literal["path", "virtual"] = "path"
     S3_PRESIGNED_TTL_SECONDS: int = 60
-    S3_ENDPOINT_URL: str = "http://localhost:9000"
+    S3_ENDPOINT_URL: str = "http://s3-storage:8333"
     S3_ACCESS_KEY: str = ""
     S3_SECRET_KEY: str = ""
     S3_BUCKET_QUARANTINE: str = "quarantine"
@@ -57,7 +57,7 @@ class Settings(BaseSettings):
     S3_BUCKET_STAGING: str = "staging-deliveries"
     STAGING_TTL_HOURS: int = 48
 
-    # Overrides opcionais por papel (compatibilidade com Railway Native Buckets)
+    # Overrides opcionais por papel (compatibilidade com Railway Storage Buckets)
     S3_QUARANTINE_ENDPOINT_URL: str = ""
     S3_QUARANTINE_ACCESS_KEY: str = ""
     S3_QUARANTINE_SECRET_KEY: str = ""
@@ -70,6 +70,19 @@ class Settings(BaseSettings):
     S3_STAGING_ENDPOINT_URL: str = ""
     S3_STAGING_ACCESS_KEY: str = ""
     S3_STAGING_SECRET_KEY: str = ""
+    # Overrides adicionais por papel (vazio = fallback para as variáveis globais S3_*)
+    S3_QUARANTINE_BUCKET_NAME: str = ""
+    S3_QUARANTINE_REGION: str = ""
+    S3_QUARANTINE_ADDRESSING_STYLE: Literal["", "path", "virtual"] = ""
+    S3_COG_ABERTA_BUCKET_NAME: str = ""
+    S3_COG_ABERTA_REGION: str = ""
+    S3_COG_ABERTA_ADDRESSING_STYLE: Literal["", "path", "virtual"] = ""
+    S3_COG_RESTRITA_BUCKET_NAME: str = ""
+    S3_COG_RESTRITA_REGION: str = ""
+    S3_COG_RESTRITA_ADDRESSING_STYLE: Literal["", "path", "virtual"] = ""
+    S3_STAGING_BUCKET_NAME: str = ""
+    S3_STAGING_REGION: str = ""
+    S3_STAGING_ADDRESSING_STYLE: Literal["", "path", "virtual"] = ""
 
     # Pool SQLAlchemy Async (defaults enxutos para baixo consumo de RAM)
     DB_POOL_SIZE: int = 3
@@ -120,6 +133,10 @@ class Settings(BaseSettings):
     @field_validator(
         "S3_STORAGE_MODE",
         "S3_ADDRESSING_STYLE",
+        "S3_QUARANTINE_ADDRESSING_STYLE",
+        "S3_COG_ABERTA_ADDRESSING_STYLE",
+        "S3_COG_RESTRITA_ADDRESSING_STYLE",
+        "S3_STAGING_ADDRESSING_STYLE",
         "TITILER_MODE",
         "DELIVERY_EXECUTOR_MODE",
         mode="before",
@@ -129,6 +146,21 @@ class Settings(BaseSettings):
         if isinstance(valor, str):
             return valor.strip().lower()
         return valor
+
+    @model_validator(mode="after")
+    def aplicar_nomes_bucket_por_papel(self) -> "Settings":
+        """Propaga S3_<PAPEL>_BUCKET_NAME para S3_BUCKET_* (compatível com código e scripts legados)."""
+        pares = {
+            "S3_QUARANTINE_BUCKET_NAME": "S3_BUCKET_QUARANTINE",
+            "S3_COG_ABERTA_BUCKET_NAME": "S3_BUCKET_COG_ABERTA",
+            "S3_COG_RESTRITA_BUCKET_NAME": "S3_BUCKET_COG_RESTRITA",
+            "S3_STAGING_BUCKET_NAME": "S3_BUCKET_STAGING",
+        }
+        for origem, destino in pares.items():
+            valor = (getattr(self, origem) or "").strip()
+            if valor:
+                object.__setattr__(self, destino, valor)
+        return self
 
     @model_validator(mode="after")
     def validar_travas_producao(self) -> "Settings":
