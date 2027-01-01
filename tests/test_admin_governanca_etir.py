@@ -470,10 +470,29 @@ async def test_reclassificacao_segura_movimentacao_buckets_etir_e_health() -> No
             assert len(alertas_troca) == 1
             alerta_id = alertas_troca[0].id
 
-            # Segregação imediata: ADMIN passa a ser bloqueado no tile da cena agora RESTRITA
+            # Segregação imediata: ADMIN é bloqueado no tile e não vê a cena RESTRITA no catálogo
             r_tile_adm = await client.get(f"/api/v1/tiles/{cena.id}/quicklook.png")
             assert r_tile_adm.status_code == 403
             assert r_tile_adm.json()["codigo_erro"] == "VIOLACAO_SEGREGACAO_ADMIN"
+
+            # Console ADMIN lista cenas de forma sanitizada (sem bbox, geometria, cog_key ou checksum)
+            r_admin_cenas = await client.get("/api/v1/admin/cenas?classificacao=RESTRITA")
+            assert r_admin_cenas.status_code == 200
+            assert r_admin_cenas.json()["total"] == 1
+            item_admin = r_admin_cenas.json()["itens"][0]
+            assert item_admin["id"] == str(cena.id)
+            assert item_admin["classificacao"] == "RESTRITA"
+            for campo_proibido in (
+                "bbox",
+                "bbox_regional_05",
+                "geometria",
+                "cog_key",
+                "thumbnail_key",
+                "links_conteudo",
+                "file_checksum_sha256",
+                "referencia_bruta_zona3",
+            ):
+                assert campo_proibido not in item_admin
 
             # (f1) Exportação de logs em JSON e CSV (com proteção anti-CSV-injection)
             db_fake.logs[0].motivo_codigo = "=CMD|'/C calc'!A0"

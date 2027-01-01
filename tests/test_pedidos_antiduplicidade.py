@@ -307,11 +307,10 @@ async def test_antiduplicidade_segura_silencioso_descoberta_e_isolamento(monkeyp
                     or c.id in set(u.cenas_restritas_autorizadas_ids or [])
                     or u.perfil == PerfilUsuario.ENGENHEIRO_COPE.value
                 )
-                if not autorizada and u.escopo_descoberta_restrita == EscopoDescobertaRestrita.SILENCIOSO.value:
+                if not autorizada:
                     continue
                 if geom_wkt is not None:
-                    alvo = box(*c.bbox) if autorizada else box(*c.bbox_grade_05)
-                    if not alvo.intersects(geom_wkt):
+                    if not box(*c.bbox).intersects(geom_wkt):
                         continue
                 encontradas.append(c)
             return _FakeResult(encontradas)
@@ -340,31 +339,32 @@ async def test_antiduplicidade_segura_silencioso_descoberta_e_isolamento(monkeyp
             assert r_aberta.json()["modalidade_recomendada"] == "ATENDIMENTO_ACERVO"
             assert r_aberta.json()["cenas_acessiveis"][0]["id"] == str(cena_aberta.id)
 
-            # 2) DESCOBERTA_LIBERACAO anti-oracle: dois micro-polígonos na mesma célula 0,5°
+            # 2) DESCOBERTA_LIBERACAO também tem zero-leak sobre cena RESTRITA não autorizada
             min_lon_05, min_lat_05 = cena_restrita.bbox_grade_05[0], cena_restrita.bbox_grade_05[1]
             aoi_dentro_real = _poligono_bbox([-61.20, 2.20, -61.19, 2.21])
             aoi_canto_fora_real = _poligono_bbox(
                 [min_lon_05 + 0.01, min_lat_05 + 0.01, min_lon_05 + 0.02, min_lat_05 + 0.02]
             )
+            aoi_vazia = _poligono_bbox([-52.0, -10.0, -51.9, -9.9])
             usuario_atual["u"] = desc
             r_d1 = await client.post("/api/v1/pedidos/verificar-acervo", json={"geometria_aoi": aoi_dentro_real})
             r_d2 = await client.post("/api/v1/pedidos/verificar-acervo", json={"geometria_aoi": aoi_canto_fora_real})
+            r_d_vazia = await client.post("/api/v1/pedidos/verificar-acervo", json={"geometria_aoi": aoi_vazia})
             assert r_d1.status_code == 200
             assert r_d2.status_code == 200
-            assert r_d1.json()["modalidade_recomendada"] == "LIBERACAO_ACESSO"
-            assert r_d1.json()["cenas_restritas_descoberta"] == r_d2.json()["cenas_restritas_descoberta"]
-            descoberta = r_d2.json()["cenas_restritas_descoberta"][0]
-            assert descoberta["tipo_projecao"] == "DESCOBERTA_REGIONAL_05"
-            assert "bbox" not in descoberta
-            assert "stac_id" not in descoberta
-            assert "file_checksum_sha256" not in descoberta
+            assert r_d_vazia.status_code == 200
+            assert r_d1.json()["modalidade_recomendada"] == "NOVA_COLETA"
+            assert r_d1.json()["cenas_acessiveis"] == []
+            assert r_d1.json()["cenas_restritas_descoberta"] == []
+            assert r_d2.json()["cenas_restritas_descoberta"] == []
+            assert r_d1.json()["mensagem_ptbr"] == r_d_vazia.json()["mensagem_ptbr"]
 
             # 3) SILENCIOSO: mesma AOI sobre cena RESTRITA vs AOI vazia -> resposta indistinguível
             usuario_atual["u"] = sil_a
             r_sil_restrita = await client.post("/api/v1/pedidos/verificar-acervo", json={"geometria_aoi": aoi_dentro_real})
             r_sil_vazia = await client.post(
                 "/api/v1/pedidos/verificar-acervo",
-                json={"geometria_aoi": _poligono_bbox([-52.0, -10.0, -51.9, -9.9])},
+                json={"geometria_aoi": aoi_vazia},
             )
             assert r_sil_restrita.status_code == 200
             assert r_sil_vazia.status_code == 200
@@ -443,8 +443,20 @@ async def test_antiduplicidade_segura_silencioso_descoberta_e_isolamento(monkeyp
                     "justificativa": "Tentativa de atendimento antes da liberação formal.",
                 },
             )
-            assert r_extra_desc.status_code == 403
-            assert r_extra_desc.json()["codigo_erro"] == "LIBERACAO_ACESSO_OBRIGATORIA"
+            assert r_extra_desc.status_code == 404
+            assert r_extra_desc.json()["codigo_erro"] == "RECURSO_NAO_ENCONTRADO"
+            assert db_fake.logs[-1].decisao == DecisaoAuditoria.NEGADO.value
+
+            r_extra_lib = await client.post(
+                "/api/v1/pedidos",
+                json={
+                    "modalidade": "LIBERACAO_ACESSO",
+                    "cena_stac_id": str(cena_restrita.id),
+                    "justificativa": "Tentativa de enumeração via LIBERACAO_ACESSO.",
+                },
+            )
+            assert r_extra_lib.status_code == 404
+            assert r_extra_lib.json()["codigo_erro"] == "RECURSO_NAO_ENCONTRADO"
             assert db_fake.logs[-1].decisao == DecisaoAuditoria.NEGADO.value
 
             # 7) ADMIN bloqueado de abrir pedido por segregação de funções

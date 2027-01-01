@@ -14,6 +14,7 @@ from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.exceptions import RecursoNaoEncontradoError
 from app.models.auditoria import DecisaoAuditoria, SeveridadeAlerta, StatusAlerta
+from app.models.cena_stac import ClassificacaoCena
 from app.models.usuario import PerfilUsuario, StatusConta, Usuario
 from app.schemas.admin import (
     AlterarStatusContaIn,
@@ -21,6 +22,7 @@ from app.schemas.admin import (
     HealthDetalhadoAdminOut,
     HigieneContasOut,
     ListaAlertasSegurancaOut,
+    ListaCenasAdminOut,
     ListaLogsAuditoriaOut,
     ListaUsuariosAdminOut,
     ReclassificarCenaIn,
@@ -41,6 +43,7 @@ from app.services.admin_service import (
     atualizar_usuario_admin,
     criar_sistema_admin,
     criar_usuario_admin,
+    listar_cenas_admin,
     listar_sistemas_admin,
     listar_usuarios_admin,
     obter_health_detalhado_admin,
@@ -293,7 +296,30 @@ async def admin_remover_sistema(
     )
 
 
-# --- Reclassificação Segura de Cenas (cog-aberta <-> cog-restrita) ---
+# --- Gestão e Reclassificação Segura de Cenas (cog-aberta <-> cog-restrita) ---
+
+
+@router.get(
+    "/cenas",
+    response_model=ListaCenasAdminOut,
+    summary="Lista cenas de forma sanitizada para governança e reclassificação (sem bbox/COG/tiles)",
+)
+async def admin_listar_cenas(
+    classificacao: ClassificacaoCena | None = Query(default=None),
+    sistema_codigo: str | None = Query(default=None),
+    busca: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: AsyncSession = Depends(get_db),
+) -> ListaCenasAdminOut:
+    return await listar_cenas_admin(
+        db,
+        classificacao=classificacao,
+        sistema_codigo=sistema_codigo,
+        busca=busca,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.post(

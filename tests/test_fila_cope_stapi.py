@@ -505,16 +505,20 @@ async def test_aprovacao_liberacao_acesso_desbloqueia_cena_imediatamente(monkeyp
     try:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-            # Antes da aprovação: DESCOBERTA_REGIONAL_05 no catálogo e 403 no quicklook
+            # Antes da aprovação: zero-leak (404 no catálogo, 0 itens no stac/search e 404 no quicklook)
             r_antes = await client.get(f"/api/v1/cenas/{cena_restrita.id}")
-            assert r_antes.status_code == 200
-            assert r_antes.json()["tipo_projecao"] == "DESCOBERTA_REGIONAL_05"
+            assert r_antes.status_code == 404
+
+            r_stac_antes = await client.post("/api/v1/stac/search", json={})
+            assert r_stac_antes.status_code == 200
+            assert r_stac_antes.json()["total"] == 0
+            assert r_stac_antes.json()["itens"] == []
 
             r_tile_antes = await client.get(f"/api/v1/tiles/{cena_restrita.id}/quicklook.png")
-            assert r_tile_antes.status_code == 403
+            assert r_tile_antes.status_code == 404
 
-            # Solicitante abre pedido de LIBERACAO_ACESSO
-            r_pedido = await client.post(
+            # Tentativa direta de abrir LIBERACAO_ACESSO com UUID restrito retorna 404 (anti-enumeração)
+            r_pedido_neg = await client.post(
                 "/api/v1/pedidos",
                 json={
                     "modalidade": "LIBERACAO_ACESSO",
@@ -522,9 +526,31 @@ async def test_aprovacao_liberacao_acesso_desbloqueia_cena_imediatamente(monkeyp
                     "justificativa": "Necessário para inspeção técnica autorizada da área norte.",
                 },
             )
-            assert r_pedido.status_code == 201
-            pedido_id = r_pedido.json()["id"]
-            assert r_pedido.json()["status"] == "AGUARDANDO_LIBERACAO"
+            assert r_pedido_neg.status_code == 404
+
+            # Pedido LIBERACAO_ACESSO já existente na fila do COPE
+            agora = datetime.now(timezone.utc)
+            pedido_id = uuid4()
+            db_fake.pedidos.append(
+                PedidoImageamento(
+                    id=pedido_id,
+                    protocolo="COPE-2026-LIBTEST",
+                    solicitante_id=desc.id,
+                    engenheiro_responsavel_id=None,
+                    sistema_espacial_id=sis_sar.id,
+                    cena_stac_id=cena_restrita.id,
+                    modalidade=ModalidadePedido.LIBERACAO_ACESSO.value,
+                    status=StatusPedido.AGUARDANDO_LIBERACAO.value,
+                    status_stapi="pending",
+                    prioridade=PrioridadePedido.ALTA.value,
+                    justificativa="Pedido formal pré-existente para liberação nominal.",
+                    parametros_solicitados={},
+                    possui_cobertura_acervo_oculta=False,
+                    historico=[],
+                    criado_em=agora,
+                    atualizado_em=agora,
+                )
+            )
 
             # Engenheiro COPE aprova liberação
             usuario_atual["u"] = engenheiro

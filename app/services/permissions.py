@@ -171,10 +171,13 @@ def projetar_cena_para_usuario(
     *,
     sistema_codigo: str,
     tipo_sensor: str,
-) -> CenaCompletaOut | CenaRestritaDescobertaOut | None:
-    """Projeta uma cena STAC conforme perfil, status da conta e escopo de descoberta.
+) -> CenaCompletaOut | None:
+    """Projeta uma cena STAC com ocultação absoluta (zero-leak) de cenas RESTRITA.
 
-    Retorna None quando a cena RESTRITA deve ser completamente omitida (SILENCIOSO).
+    Apenas ENGENHEIRO_COPE (conta ATIVA) e SOLICITANTE (conta ATIVA) com liberação
+    nominal em cenas_restritas_autorizadas_ids recebem projeção COMPLETA.
+    Qualquer outro caso (SOLICITANTE sem liberação em qualquer escopo ou ADMIN)
+    recebe None.
     """
     validar_conta_ativa(usuario)
 
@@ -216,18 +219,9 @@ def projetar_cena_para_usuario(
             tipo_sensor=tipo_sensor,
         )
 
-    # ADMIN (sempre) e SOLICITANTE não autorizado seguem estritamente o escopo.
-    if escopo == EscopoDescobertaRestrita.SILENCIOSO.value:
-        return None
-
-    if escopo == EscopoDescobertaRestrita.DESCOBERTA_LIBERACAO.value:
-        return _construir_projecao_descoberta_05(
-            cena,
-            sistema_codigo=sistema_codigo,
-            tipo_sensor=tipo_sensor,
-        )
-
-    raise AcessoNegadoError("Negação fail-closed ao projetar cena RESTRITA.")
+    # Ocultação absoluta (zero-leak): ADMIN (sempre) e SOLICITANTE não autorizado
+    # (independentemente de escopo_descoberta_restrita) nunca recebem cena RESTRITA.
+    return None
 
 
 def autorizar_acesso_conteudo_cena(
@@ -251,7 +245,6 @@ def autorizar_acesso_conteudo_cena(
         return
 
     perfil = _extrair_valor_enum(usuario.perfil)
-    escopo = _extrair_valor_enum(getattr(usuario, "escopo_descoberta_restrita", ""))
 
     # Segregação de funções: ADMIN é SEMPRE bloqueado em conteúdo RESTRITA,
     # mesmo que um ID restrito apareça em cenas_restritas_autorizadas_ids.
@@ -267,10 +260,7 @@ def autorizar_acesso_conteudo_cena(
     if perfil == PerfilUsuario.SOLICITANTE.value:
         if _id_esta_autorizado_para_solicitante(usuario, cena.id):
             return
-        if escopo == EscopoDescobertaRestrita.SILENCIOSO.value:
-            # Resposta indistinguível de cena inexistente para evitar enumeração.
-            raise RecursoNaoEncontradoError("Cena não encontrada.")
-        if escopo == EscopoDescobertaRestrita.DESCOBERTA_LIBERACAO.value:
-            raise CenaRestritaRequerLiberacaoError()
+        # Resposta indistinguível de cena inexistente em qualquer escopo (zero-leak).
+        raise RecursoNaoEncontradoError("Cena não encontrada.")
 
     raise AcessoNegadoError("Negação fail-closed ao autorizar acesso ao conteúdo da cena.")

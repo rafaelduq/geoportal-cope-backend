@@ -280,21 +280,6 @@ async def criar_pedido_imageamento(
                 and _id_cena_autorizado_para_usuario(usuario, cena.id)
             )
             if not autorizado:
-                if usuario.escopo_descoberta_restrita == EscopoDescobertaRestrita.SILENCIOSO.value:
-                    await _registrar_negacao_pedido(
-                        db,
-                        correlation_id=correlation_id,
-                        usuario=usuario,
-                        ip_origem=ip_origem,
-                        user_agent=user_agent,
-                        acao="PEDIDO_CRIAR",
-                        recurso_tipo="CENA_STAC",
-                        recurso_id=str(cena.id),
-                        classificacao_recurso=cena.classificacao,
-                        motivo_codigo="RECURSO_NAO_ENCONTRADO",
-                        detalhes={"modalidade": payload.modalidade.value},
-                    )
-                    raise RecursoNaoEncontradoError("Cena não encontrada.")
                 await _registrar_negacao_pedido(
                     db,
                     correlation_id=correlation_id,
@@ -305,10 +290,10 @@ async def criar_pedido_imageamento(
                     recurso_tipo="CENA_STAC",
                     recurso_id=str(cena.id),
                     classificacao_recurso=cena.classificacao,
-                    motivo_codigo="LIBERACAO_ACESSO_OBRIGATORIA",
+                    motivo_codigo="RECURSO_NAO_ENCONTRADO",
                     detalhes={"modalidade": payload.modalidade.value},
                 )
-                raise CenaRestritaRequerLiberacaoError()
+                raise RecursoNaoEncontradoError("Cena não encontrada.")
 
         sistema_espacial_id = cena.sistema_espacial_id
         status_inicial = StatusPedido.SOLICITADO
@@ -337,7 +322,6 @@ async def criar_pedido_imageamento(
         if (
             cena.classificacao == ClassificacaoCena.RESTRITA.value
             and usuario.perfil == PerfilUsuario.SOLICITANTE.value
-            and usuario.escopo_descoberta_restrita == EscopoDescobertaRestrita.SILENCIOSO.value
             and not _id_cena_autorizado_para_usuario(usuario, cena.id)
         ):
             await _registrar_negacao_pedido(

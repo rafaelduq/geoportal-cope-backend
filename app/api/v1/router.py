@@ -9,6 +9,7 @@ from app.api.v1 import (
     cenas,
     entregas,
     fila_cope,
+    indicadores,
     pedidos,
     sistemas,
     stac,
@@ -25,4 +26,5 @@ api_v1_router.include_router(tiles.router)
 api_v1_router.include_router(pedidos.router)
 api_v1_router.include_router(fila_cope.router)
 api_v1_router.include_router(entregas.router)
+api_v1_router.include_router(indicadores.router)
 api_v1_router.include_router(admin.router)

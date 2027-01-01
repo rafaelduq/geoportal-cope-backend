@@ -158,32 +158,28 @@ async def test_admin_bloqueado_fail_closed_com_alerta_etir_em_tiles_restritos(
     assert all(a.categoria_etir == "VIOLACAO_SEGREGACAO_FUNCOES_ADMIN" for a in sessao.alertas)
 
 
-async def test_solicitante_nao_autorizado_descoberta_403_e_silencioso_404(
+async def test_solicitante_nao_autorizado_bloqueado_404_zero_leak_em_ambos_escopos(
     ambiente_tiles,
     cena_restrita: CenaFake,
 ) -> None:
     sessao, estado, _ = ambiente_tiles
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-        estado["usuario"] = UsuarioFake(
-            perfil=PerfilUsuario.SOLICITANTE.value,
-            escopo_descoberta_restrita=EscopoDescobertaRestrita.DESCOBERTA_LIBERACAO.value,
-        )
-        r_desc = await client.get(f"/api/v1/tiles/{cena_restrita.id}/4/5/7.png")
-        assert r_desc.status_code == 403
-        assert r_desc.json()["codigo_erro"] == "LIBERACAO_ACESSO_OBRIGATORIA"
-
-        estado["usuario"] = UsuarioFake(
-            perfil=PerfilUsuario.SOLICITANTE.value,
-            escopo_descoberta_restrita=EscopoDescobertaRestrita.SILENCIOSO.value,
-        )
-        r_sil = await client.get(f"/api/v1/tiles/{cena_restrita.id}/4/5/7.png")
-        assert r_sil.status_code == 404
-        assert r_sil.json()["codigo_erro"] == "RECURSO_NAO_ENCONTRADO"
+        for escopo in (
+            EscopoDescobertaRestrita.DESCOBERTA_LIBERACAO.value,
+            EscopoDescobertaRestrita.SILENCIOSO.value,
+        ):
+            estado["usuario"] = UsuarioFake(
+                perfil=PerfilUsuario.SOLICITANTE.value,
+                escopo_descoberta_restrita=escopo,
+            )
+            resp = await client.get(f"/api/v1/tiles/{cena_restrita.id}/4/5/7.png")
+            assert resp.status_code == 404
+            assert resp.json()["codigo_erro"] == "RECURSO_NAO_ENCONTRADO"
 
     categorias = [a.categoria_etir for a in sessao.alertas]
-    assert "TENTATIVA_TILE_RESTRITO_SEM_LIBERACAO" in categorias
-    assert "TENTATIVA_ACESSO_DIRETO_CENA_OCULTA" in categorias
+    assert len(categorias) == 2
+    assert all(c == "TENTATIVA_ACESSO_DIRETO_CENA_OCULTA" for c in categorias)
 
 
 @pytest.mark.parametrize("status_conta", [StatusConta.INATIVA.value, StatusConta.BLOQUEADA.value])

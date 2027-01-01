@@ -1,23 +1,24 @@
 # HANDOFF — Geoportal do COPE (Backend)
 
 ## 1. Estado Atual
-- **Etapa:** Migração de storage em `production` (`athletic-stillness` / `30d43af6-a7d9-432f-8812-86e666fc8e5e`) **100% concluída**: `minio-storage` e `minio-data` removidos definitivamente; **4 Railway Storage Buckets privados** (`sjc`, `urlStyle: virtual`, `REGION: auto`) ativos.
-- **Serviços ativos (4):**
-  - `geoportal-cope-backend` (`7cbd9951-63b6-4193-8128-780c5720b2fe`, `SUCCESS`, intocado neste passo).
-  - `titiler-cog` (`8297d97a-b49a-489d-af77-47a5711abd16`, `SUCCESS`, privado `Domains: none` / `TCP proxies: none`, `sleepApplication: true`, perfil enxuto de RAM aplicado).
-  - `postgis-db` (`ebdca0ab-08d1-4e2b-ad9e-226cc50fb236`, `SUCCESS`, volume `postgis-data` 5000 MB).
-  - `geoportal-cope` (`6543a8b2-c358-4a11-b84c-7c55bd9f2100`, `SUCCESS`).
-- **Buckets (4):** `quarantine` (`quarantine-sbn7nkygcqey8v`), `cog-aberta` (`cog-aberta-psezuestdezczu`), `cog-restrita` (`cog-restrita-ftwcn7vnwtzu`), `staging-deliveries` (`staging-deliveries-90hev6`).
+- **Etapa:** Fase 2 do Painel de Indicadores (`GET /api/v1/indicadores`) concluída sobre o WIP de endurecimento **zero-leak** de cenas `RESTRITA` (sobre `ec4ca4a` / `origin/main`).
+- **Contratos preservados e novos:**
+  - Zero-leak em `/api/v1/cenas`, `/api/v1/stac/*`, `/api/v1/tiles/*`, `/api/v1/entregas/*`, `/api/v1/pedidos/*` e `GET /api/v1/admin/cenas` mantido intacto.
+  - Novo endpoint agregado `GET /api/v1/indicadores` (`periodo=7d|30d|90d|tudo`, `sensor=TODOS|SAR|OPTICO|COMERCIAL`, `limite_rastreabilidade=1..50`) com auditoria leve (`INDICADORES_CONSULTAR`).
+  - `SOLICITANTE`: agrega apenas próprios pedidos, entregas e cenas visíveis (`ABERTA` + `RESTRITA` autorizada); `governanca_seguranca: null`; nunca contabiliza `possui_cobertura_acervo_oculta`.
+  - `ENGENHEIRO_COPE`: visão operacional completa (funil, tempos, antiduplicidade, concorrência e acervo total); `governanca_seguranca: null`.
+  - `ADMIN`: visão gerencial + `governanca_seguranca` (alertas, higiene de contas e auditoria) sem expor dados sensíveis de cenas `RESTRITA`.
+- **Schema/dependências:** nenhuma migration alterada (`0004_entregas_admin_b4`) e `requirements.txt` inalterado.
 
 ## 2. Validações Executadas
-- Remoção confirmada via `describe-environment`: `Services (4)`, `Volumes (1: postgis-data)`, `Buckets (4)`; `minio-storage` e `minio-data` ausentes.
-- `GET /health` pós-remoção → `HTTP 200`, `banco_postgis: ok`, `storage_s3.modo: s3`, `disponivel: true`, 4/4 buckets `true`.
-- Tile `REV-RJ-01` via proxy autenticado pós-redeploy do `titiler-cog` → `info=200`, `tile=200` (`937B`, PNG válido).
-- Validação anterior (mesmo deployment do backend): `RESTRITA` (`REV-RJ-04`) `200`, `ADMIN` em `RESTRITA` `403`, reclassificação ida/volta `200` com SHA-256, entrega `staging-deliveries` `200`/`206` com `Accept-Ranges: bytes` e `X-Content-SHA256`.
+- `.venv/bin/pytest -v` → **`72 passed, 5 skipped in 1.88s`** (5 testes de integração PostGIS pulados por banco local offline).
+- `.venv/bin/python -c "from app.main import app; assert '/api/v1/indicadores' in app.openapi()['paths']; print('API OK')"` → **`API OK`**.
+- `.venv/bin/alembic heads` → **`0004_entregas_admin_b4 (head)`**.
+- `git diff requirements.txt alembic/ GEMINI.md` → **vazio** (sem alterações).
 
 ## 3. Pendências e Riscos
-- **WIP local ainda não commitado em `origin/main`:** `app/core/config.py`, `app/services/storage_service.py`, `tests/test_storage_service.py`, `docker-compose.yml`, `.env.example`, `HANDOFF.md`. Commitar/pushar para manter deploys futuros via GitHub alinhados com `production`.
-- **App Sleeping + Rede Privada no `titiler-cog`:** habilitado (`sleepApplication: true`). Na 1ª requisição após hibernação, o *cold boot* pode devolver `502` enquanto o container sobe (~2–3s); opcionalmente adicionar 1 retry curto em `tile_proxy_service.py` ao commitar o WIP.
+- Alterações do endurecimento zero-leak e da Fase 2 de Indicadores ainda estão em WIP local (não commitadas/pushadas para `origin/main`).
+- Os 5 testes de integração PostGIS real requerem `docker compose up -d db` ou `DATABASE_URL` ativa.
 
 ## 4. Próximo Passo
-- Commitar e enviar o WIP local para `origin/main` (e prosseguir com Etapa B5 / frontend).
+- Revisar/commitar o WIP, rodar os 5 testes de integração com PostGIS ativo e publicar em `origin/main`, integrando o frontend a `GET /api/v1/indicadores` e `GET /api/v1/admin/cenas`.

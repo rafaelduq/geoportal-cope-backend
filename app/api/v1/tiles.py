@@ -153,8 +153,8 @@ async def _carregar_e_autorizar_cena(
             usuario_id=usuario.id,
             ip_origem=ip_origem,
             resumo_ptbr=(
-                f"Tentativa direta de acesso a {acao_auditoria} de cena oculta "
-                f"em escopo SILENCIOSO por {usuario.email}."
+                f"Tentativa direta de acesso a {acao_auditoria} de cena RESTRITA "
+                f"oculta sem autorização nominal por {usuario.email}."
             ),
             logs_relacionados_ids=[log.id],
             evidencias={"cena_id": str(cena.id), "acao": acao_auditoria},

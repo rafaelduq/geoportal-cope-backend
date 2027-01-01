@@ -281,7 +281,7 @@ async def test_segregacao_admin_isolamento_solicitantes_zona2_zona3_range_e_ttl(
                 a.categoria_etir == "VIOLACAO_SEGREGACAO_FUNCOES_ADMIN" for a in db_fake.alertas
             )
 
-            # (a2) SOLICITANTE sem liberação: 404 em SILENCIOSO, 403 em DESCOBERTA_LIBERACAO
+            # (a2) SOLICITANTE sem liberação: 404 em ambos os escopos (zero-leak)
             usuario_atual["u"] = sol_b_sil
             r_sil = await client.post(
                 "/api/v1/entregas",
@@ -294,8 +294,8 @@ async def test_segregacao_admin_isolamento_solicitantes_zona2_zona3_range_e_ttl(
                 "/api/v1/entregas",
                 json={"cena_stac_id": str(cena_restrita.id)},
             )
-            assert r_desc.status_code == 403
-            assert r_desc.json()["codigo_erro"] == "LIBERACAO_ACESSO_OBRIGATORIA"
+            assert r_desc.status_code == 404
+            assert r_desc.json()["codigo_erro"] == "RECURSO_NAO_ENCONTRADO"
 
             # (b1) SOLICITANTE autorizado cria entrega TECNICO_COMPLETO_SLC (Zona 3 -> staging)
             usuario_atual["u"] = sol_a

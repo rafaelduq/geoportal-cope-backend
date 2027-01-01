@@ -89,7 +89,7 @@ def _cenario_sintetico():
     return [sis_opt, sis_sar], [cena_aberta, cena_restrita]
 
 
-def test_compilacao_sql_postgis_silencioso_descoberta_e_anti_enumeracao() -> None:
+def test_compilacao_sql_postgis_zero_leak_para_solicitante_e_admin() -> None:
     sil = UsuarioFake(
         perfil=PerfilUsuario.SOLICITANTE.value,
         escopo_descoberta_restrita=EscopoDescobertaRestrita.SILENCIOSO.value,
@@ -98,6 +98,11 @@ def test_compilacao_sql_postgis_silencioso_descoberta_e_anti_enumeracao() -> Non
         perfil=PerfilUsuario.SOLICITANTE.value,
         escopo_descoberta_restrita=EscopoDescobertaRestrita.DESCOBERTA_LIBERACAO.value,
     )
+    admin = UsuarioFake(
+        perfil=PerfilUsuario.ADMIN.value,
+        escopo_descoberta_restrita=EscopoDescobertaRestrita.DESCOBERTA_LIBERACAO.value,
+        cenas_restritas_autorizadas_ids=[UUID("22222222-2222-4222-8222-222222222222")],
+    )
     filtros = StacSearchIn(
         bbox=[-61.49, 2.01, -61.48, 2.02],
         stac_ids=["SINTETICO-BR-FN-R01"],
@@ -105,26 +110,17 @@ def test_compilacao_sql_postgis_silencioso_descoberta_e_anti_enumeracao() -> Non
         nuvens_max_pct=20.0,
     )
 
-    sql_sil = str(
-        construir_query_busca_cenas(sil, filtros).compile(
-            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+    for usuario in (sil, desc, admin):
+        sql = str(
+            construir_query_busca_cenas(usuario, filtros).compile(
+                dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+            )
         )
-    )
-    assert "ST_Intersects" in sql_sil
-    where_sil = sql_sil.split("WHERE ", 1)[1]
-    assert "envelope_grade_05" not in where_sil
-    assert "cenas_stac.classificacao = 'ABERTA'" in where_sil
-    assert "&&" in where_sil
-
-    sql_desc = str(
-        construir_query_busca_cenas(desc, filtros).compile(
-            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
-        )
-    )
-    where_desc = sql_desc.split("WHERE ", 1)[1]
-    assert "ST_Intersects(cenas_stac.envelope_grade_05" in where_desc
-    assert "cenas_stac.classificacao = 'ABERTA'" in where_desc
-    assert "stac_id IN ('SINTETICO-BR-FN-R01')" in where_desc
+        assert "ST_Intersects" in sql
+        where_clause = sql.split("WHERE ", 1)[1]
+        assert "envelope_grade_05" not in where_clause
+        assert "cenas_stac.classificacao = 'ABERTA'" in where_clause
+        assert "&&" in where_clause
 
 
 class _FakeDbStac:
@@ -161,7 +157,6 @@ class _FakeDbStac:
 
 def _filtrar_cenas_em_memoria(cenas, usuario, filtros: StacSearchIn):
     perfil = PerfilUsuario(usuario.perfil)
-    escopo = EscopoDescobertaRestrita(usuario.escopo_descoberta_restrita)
     autorizadas = set(usuario.cenas_restritas_autorizadas_ids or [])
 
     geom_busca = None
@@ -177,21 +172,20 @@ def _filtrar_cenas_em_memoria(cenas, usuario, filtros: StacSearchIn):
             or cena.classificacao == ClassificacaoCena.ABERTA.value
             or (perfil == PerfilUsuario.SOLICITANTE and cena.id in autorizadas)
         )
-        if not eh_autorizada and escopo == EscopoDescobertaRestrita.SILENCIOSO:
+        if not eh_autorizada:
             continue
         if filtros.obter_stac_ids_normalizados():
-            if not eh_autorizada or cena.stac_id not in filtros.obter_stac_ids_normalizados():
+            if cena.stac_id not in filtros.obter_stac_ids_normalizados():
                 continue
         if filtros.nuvens_max_pct is not None:
             nuvens = cena.metadados_stac.get("nuvens_pct")
-            if not eh_autorizada or nuvens is None or nuvens > filtros.nuvens_max_pct:
+            if nuvens is None or nuvens > filtros.nuvens_max_pct:
                 continue
         if filtros.obter_sistemas_normalizados():
             if cena.sistema_espacial.codigo.upper() not in filtros.obter_sistemas_normalizados():
                 continue
         if geom_busca is not None:
-            alvo = box(*cena.bbox) if eh_autorizada else box(*cena.bbox_grade_05)
-            if not alvo.intersects(geom_busca):
+            if not box(*cena.bbox).intersects(geom_busca):
                 continue
         saida.append(cena)
     return saida
@@ -256,6 +250,12 @@ async def test_stac_search_anti_oracle_bbox_pequeno_e_intersects(
         status_conta=StatusConta.ATIVA.value,
         escopo_descoberta_restrita=EscopoDescobertaRestrita.SILENCIOSO.value,
     )
+    admin = UsuarioFake(
+        perfil=PerfilUsuario.ADMIN.value,
+        status_conta=StatusConta.ATIVA.value,
+        escopo_descoberta_restrita=EscopoDescobertaRestrita.DESCOBERTA_LIBERACAO.value,
+        cenas_restritas_autorizadas_ids=[cena_restrita.id],
+    )
     usuario_atual = {"u": desc}
 
     async def _override_db():
@@ -269,33 +269,27 @@ async def test_stac_search_anti_oracle_bbox_pequeno_e_intersects(
     try:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-            r_dentro = await client.post("/api/v1/stac/search", json=_payload(bbox_dentro_real))
-            r_fora = await client.post("/api/v1/stac/search", json=_payload(bbox_canto_fora_real))
-            assert r_dentro.status_code == 200
-            assert r_fora.status_code == 200
-            assert r_dentro.json()["itens"] == r_fora.json()["itens"]
-            item = r_fora.json()["itens"][0]
-            assert item["tipo_projecao"] == "DESCOBERTA_REGIONAL_05"
-            assert "bbox" not in item
-            assert "file_checksum_sha256" not in item
-            assert "links_conteudo" not in item
+            # Zero-leak: DESCOBERTA_LIBERACAO, SILENCIOSO e ADMIN não recebem cena RESTRITA
+            for usuario_sem_acesso in (desc, sil, admin):
+                usuario_atual["u"] = usuario_sem_acesso
+                r_dentro = await client.post("/api/v1/stac/search", json=_payload(bbox_dentro_real))
+                r_fora = await client.post("/api/v1/stac/search", json=_payload(bbox_canto_fora_real))
+                assert r_dentro.status_code == 200
+                assert r_fora.status_code == 200
+                assert r_dentro.json()["total"] == 0
+                assert r_dentro.json()["itens"] == []
+                assert r_fora.json()["total"] == 0
+                assert r_fora.json()["itens"] == []
 
-            # Anti-enumeração via stac_ids
-            r_enum = await client.post("/api/v1/stac/search", json={"stac_ids": ["SINTETICO-BR-FN-R01"]})
-            assert r_enum.status_code == 200
-            assert r_enum.json()["total"] == 0
+                # Anti-enumeração via stac_ids
+                r_enum = await client.post("/api/v1/stac/search", json={"stac_ids": ["SINTETICO-BR-FN-R01"]})
+                assert r_enum.status_code == 200
+                assert r_enum.json()["total"] == 0
 
-            # Anti-enumeração via nuvens_max_pct
-            r_nuvens = await client.post("/api/v1/stac/search", json={"nuvens_max_pct": 15.0})
-            assert r_nuvens.status_code == 200
-            assert all(i["classificacao"] == "ABERTA" for i in r_nuvens.json()["itens"])
-
-            # SILENCIOSO: zero itens em ambos os bboxes
-            usuario_atual["u"] = sil
-            r_sil = await client.post("/api/v1/stac/search", json=_payload(bbox_dentro_real))
-            assert r_sil.status_code == 200
-            assert r_sil.json()["total"] == 0
-            assert r_sil.json()["itens"] == []
+                # Anti-enumeração via nuvens_max_pct
+                r_nuvens = await client.post("/api/v1/stac/search", json={"nuvens_max_pct": 15.0})
+                assert r_nuvens.status_code == 200
+                assert all(i["classificacao"] == "ABERTA" for i in r_nuvens.json()["itens"])
 
             # Rejeita bbox + intersects simultâneos
             r_ambos = await client.post(
@@ -340,7 +334,7 @@ async def test_obter_cena_por_id_e_colecoes_dinamicas(monkeypatch) -> None:
     async def _fake_colecoes(_db, usuario):
         from app.schemas.stac import StacCollectionOut
 
-        sil = usuario.escopo_descoberta_restrita == EscopoDescobertaRestrita.SILENCIOSO.value and usuario.perfil != PerfilUsuario.ENGENHEIRO_COPE.value
+        somente_abertas = usuario.perfil != PerfilUsuario.ENGENHEIRO_COPE.value
         return [
             StacCollectionOut(
                 id=s.codigo,
@@ -355,7 +349,7 @@ async def test_obter_cena_por_id_e_colecoes_dinamicas(monkeypatch) -> None:
                 quantidade_cenas_visiveis=sum(
                     1
                     for c in cenas
-                    if c.sistema_espacial_id == s.id and (not sil or c.classificacao == "ABERTA")
+                    if c.sistema_espacial_id == s.id and (not somente_abertas or c.classificacao == "ABERTA")
                 ),
             )
             for s in sistemas
@@ -436,7 +430,8 @@ async def test_integracao_postgis_stac_search_e_collections(
         json={"bbox": bbox_canto, "classificacao": "RESTRITA"},
     )
     assert r_search.status_code == 200
-    assert any(i["id"] == str(cena_restrita.id) for i in r_search.json()["itens"])
+    assert r_search.json()["total"] == 0
+    assert r_search.json()["itens"] == []
 
     r_col = await api_client.get(
         "/api/v1/stac/collections",

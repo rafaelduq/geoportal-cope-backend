@@ -342,8 +342,8 @@ async def autorizar_cena_para_entrega(
             usuario_id=usuario.id,
             ip_origem=ip_origem,
             resumo_ptbr=(
-                f"Tentativa direta de {acao_auditoria} em cena oculta "
-                f"(escopo SILENCIOSO) por {usuario.email}."
+                f"Tentativa direta de {acao_auditoria} em cena RESTRITA oculta "
+                f"sem autorização nominal por {usuario.email}."
             ),
             logs_relacionados_ids=[log.id],
             evidencias={"cena_id": str(cena.id), "operacao": operacao.value},

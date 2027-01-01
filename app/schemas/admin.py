@@ -140,6 +140,41 @@ class RemocaoSistemaOut(BaseModel):
     mensagem: str
 
 
+class CenaAdminOut(BaseModel):
+    """Visão administrativa sanitizada de cenas para governança e reclassificação.
+
+    Não expõe bbox, geometria exata, envelope, chaves/URLs COG, miniatura,
+    checksum SHA-256 ou referência bruta da Zona 3.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    stac_id: str
+    sistema_espacial_id: UUID
+    sistema_espacial_codigo: str | None = None
+    tipo_sensor: str | None = None
+    data_aquisicao: datetime
+    classificacao: ClassificacaoCena
+    origem_restricao: str | None = None
+    cog_bucket: str
+    polarizacoes_disponiveis: list[str] = Field(default_factory=list)
+    tamanho_estimado_mb: Decimal
+    criado_em: datetime
+    atualizado_em: datetime
+
+
+class ListaCenasAdminOut(BaseModel):
+    """Envelope paginado da listagem administrativa de cenas."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    total: int
+    limit: int
+    offset: int
+    itens: list[CenaAdminOut]
+
+
 class ReclassificarCenaIn(BaseModel):
     """Solicitação de troca de classificação ABERTA <-> RESTRITA (ADMIN)."""
 

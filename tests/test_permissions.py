@@ -84,9 +84,10 @@ def test_silencioso_omite_completamente_cena_restrita(cena_restrita: CenaFake) -
             autorizar_acesso_conteudo_cena(solicitante, cena_restrita, operacao)
 
 
-def test_descoberta_liberacao_nao_vaza_bbox_hash_miniatura_ou_cog(
+def test_descoberta_liberacao_tambem_omite_completamente_cena_restrita(
     cena_restrita: CenaFake,
 ) -> None:
+    """Zero-leak: mesmo em DESCOBERTA_LIBERACAO, cena RESTRITA não autorizada é omitida."""
     solicitante = UsuarioFake(
         perfil=PerfilUsuario.SOLICITANTE.value,
         status_conta=StatusConta.ATIVA.value,
@@ -95,51 +96,10 @@ def test_descoberta_liberacao_nao_vaza_bbox_hash_miniatura_ou_cog(
     projecao = projetar_cena_para_usuario(
         solicitante, cena_restrita, sistema_codigo="COPE-SAR-X1", tipo_sensor="SAR"
     )
-
-    assert isinstance(projecao, CenaRestritaDescobertaOut)
-    payload = projecao.model_dump(mode="json")
-    payload_texto = json.dumps(payload, ensure_ascii=False)
-
-    # Chaves proibidas nunca devem existir na projeção de descoberta
-    chaves_proibidas = {
-        "stac_id",
-        "bbox",
-        "geometria",
-        "file_checksum_sha256",
-        "cog_bucket",
-        "cog_key",
-        "cog_url",
-        "thumbnail_key",
-        "thumbnail_url",
-        "origem_restricao",
-        "referencia_bruta_zona3",
-        "tamanho_estimado_mb",
-    }
-    assert chaves_proibidas.isdisjoint(payload.keys())
-
-    # Prova textual: nenhum segredo aparece serializado no JSON bruto
-    assert cena_restrita.file_checksum_sha256 not in payload_texto
-    assert cena_restrita.cog_key not in payload_texto
-    assert cena_restrita.cog_bucket not in payload_texto
-    assert str(cena_restrita.thumbnail_key) not in payload_texto
-    assert str(cena_restrita.origem_restricao) not in payload_texto
-    assert str(cena_restrita.referencia_bruta_zona3) not in payload_texto
-    assert cena_restrita.stac_id not in payload_texto
-    for coord in cena_restrita.bbox:
-        assert str(coord) not in payload_texto
-
-    # Grade de 0,5° contém a cena real e usa múltiplos exatos de 0,5°
-    b05 = payload["bbox_regional_05"]
-    assert b05 != cena_restrita.bbox
-    assert b05[0] <= cena_restrita.bbox[0]
-    assert b05[1] <= cena_restrita.bbox[1]
-    assert b05[2] >= cena_restrita.bbox[2]
-    assert b05[3] >= cena_restrita.bbox[3]
-    for valor in b05:
-        assert (valor * 2).is_integer()
+    assert projecao is None
 
     for operacao in OperacaoConteudoCena:
-        with pytest.raises(CenaRestritaRequerLiberacaoError):
+        with pytest.raises(RecursoNaoEncontradoError):
             autorizar_acesso_conteudo_cena(solicitante, cena_restrita, operacao)
 
 
@@ -197,11 +157,11 @@ def test_admin_bloqueado_em_cena_restrita_mesmo_com_id_autorizado(
         ),
         CenaCompletaOut,
     )
-    assert isinstance(
+    assert (
         projetar_cena_para_usuario(
             admin_desc, cena_restrita, sistema_codigo="COPE-SAR-X1", tipo_sensor="SAR"
-        ),
-        CenaRestritaDescobertaOut,
+        )
+        is None
     )
     assert (
         projetar_cena_para_usuario(

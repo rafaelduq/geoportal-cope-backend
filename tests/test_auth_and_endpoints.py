@@ -75,22 +75,14 @@ async def test_catalogo_cenas_projecoes_anti_oracle_e_bloqueio_admin(
     ).scalars().first()
     assert cena_restrita is not None
 
-    # SILENCIOSO: não vê nenhuma cena RESTRITA
-    r_sil = await api_client.get("/api/v1/cenas", headers={"X-Dev-User-Id": str(sil.id)})
-    assert r_sil.status_code == 200
-    assert all(item["classificacao"] == "ABERTA" for item in r_sil.json()["itens"])
+    # Zero-leak: tanto SILENCIOSO quanto DESCOBERTA_LIBERACAO e ADMIN veem apenas cenas ABERTA
+    for usuario_sem_acesso in (sil, desc, admin):
+        r_cat = await api_client.get(
+            "/api/v1/cenas", headers={"X-Dev-User-Id": str(usuario_sem_acesso.id)}
+        )
+        assert r_cat.status_code == 200
+        assert all(item["classificacao"] == "ABERTA" for item in r_cat.json()["itens"])
 
-    # DESCOBERTA_LIBERACAO: vê cena RESTRITA apenas como DESCOBERTA_REGIONAL_05
-    r_desc = await api_client.get("/api/v1/cenas", headers={"X-Dev-User-Id": str(desc.id)})
-    assert r_desc.status_code == 200
-    itens_restritos = [i for i in r_desc.json()["itens"] if i["classificacao"] == "RESTRITA"]
-    assert itens_restritos
-    for item in itens_restritos:
-        assert item["tipo_projecao"] == "DESCOBERTA_REGIONAL_05"
-        assert "bbox" not in item
-        assert "file_checksum_sha256" not in item
-
-    # Anti-oracle espacial: canto da célula de 0,5° fora do bbox real ainda encontra a cena restrita
     min_lon_05, min_lat_05 = cena_restrita.bbox_grade_05[0], cena_restrita.bbox_grade_05[1]
     bbox_canto = f"{min_lon_05 + 0.01},{min_lat_05 + 0.01},{min_lon_05 + 0.02},{min_lat_05 + 0.02}"
     r_oracle = await api_client.get(
@@ -98,8 +90,8 @@ async def test_catalogo_cenas_projecoes_anti_oracle_e_bloqueio_admin(
         headers={"X-Dev-User-Id": str(desc.id)},
     )
     assert r_oracle.status_code == 200
-    ids_retornados = {item["id"] for item in r_oracle.json()["itens"]}
-    assert str(cena_restrita.id) in ids_retornados
+    assert r_oracle.json()["total"] == 0
+    assert r_oracle.json()["itens"] == []
 
     # ENGENHEIRO_COPE: acesso completo autorizado
     r_eng = await api_client.post(

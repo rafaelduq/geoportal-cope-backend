@@ -32,8 +32,10 @@ from app.models.usuario import (
 )
 from app.schemas.admin import (
     AlterarStatusContaIn,
+    CenaAdminOut,
     HealthDetalhadoAdminOut,
     HigieneContasOut,
+    ListaCenasAdminOut,
     ListaUsuariosAdminOut,
     ReclassificarCenaIn,
     ReclassificarCenaOut,
@@ -832,6 +834,61 @@ async def remover_ou_inativar_sistema_admin(
         ativo=False,
         mensagem=f"Sistema espacial '{codigo}' removido fisicamente.",
     )
+
+
+async def listar_cenas_admin(
+    db: AsyncSession,
+    *,
+    classificacao: ClassificacaoCena | None = None,
+    sistema_codigo: str | None = None,
+    busca: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> ListaCenasAdminOut:
+    """Lista cenas de forma sanitizada para governança e reclassificação no Console ADMIN."""
+    sistemas = list((await db.execute(select(SistemaEspacial))).scalars().all())
+    mapa_sistemas = {s.id: s for s in sistemas}
+
+    stmt = select(CenaStac).order_by(CenaStac.data_aquisicao.desc(), CenaStac.id.asc())
+    cenas = list((await db.execute(stmt)).scalars().all())
+
+    sistema_filtro = sistema_codigo.strip().upper() if sistema_codigo and sistema_codigo.strip() else None
+    busca_filtro = busca.strip().lower() if busca and busca.strip() else None
+
+    itens_filtrados: list[CenaAdminOut] = []
+    for cena in cenas:
+        if classificacao is not None and cena.classificacao != classificacao.value:
+            continue
+        sis = mapa_sistemas.get(cena.sistema_espacial_id) or getattr(cena, "sistema_espacial", None)
+        cod_sis = getattr(sis, "codigo", None) if sis is not None else None
+        tipo_sensor = getattr(sis, "tipo_sensor", None) if sis is not None else None
+        if sistema_filtro and (cod_sis or "").upper() != sistema_filtro:
+            continue
+        if busca_filtro:
+            haystack = f"{cena.stac_id} {cena.origem_restricao or ''} {cod_sis or ''}".lower()
+            if busca_filtro not in haystack:
+                continue
+        itens_filtrados.append(
+            CenaAdminOut(
+                id=cena.id,
+                stac_id=cena.stac_id,
+                sistema_espacial_id=cena.sistema_espacial_id,
+                sistema_espacial_codigo=cod_sis,
+                tipo_sensor=tipo_sensor,
+                data_aquisicao=cena.data_aquisicao,
+                classificacao=ClassificacaoCena(cena.classificacao),
+                origem_restricao=cena.origem_restricao,
+                cog_bucket=cena.cog_bucket,
+                polarizacoes_disponiveis=list(cena.polarizacoes_disponiveis or []),
+                tamanho_estimado_mb=cena.tamanho_estimado_mb,
+                criado_em=cena.criado_em,
+                atualizado_em=cena.atualizado_em,
+            )
+        )
+
+    total = len(itens_filtrados)
+    pagina = itens_filtrados[offset : offset + limit]
+    return ListaCenasAdminOut(total=total, limit=limit, offset=offset, itens=pagina)
 
 
 async def reclassificar_cena_admin(

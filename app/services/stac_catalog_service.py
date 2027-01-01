@@ -13,19 +13,19 @@ from sqlalchemy.sql import Select
 from app.core.exceptions import RecursoNaoEncontradoError
 from app.models.cena_stac import CenaStac, ClassificacaoCena
 from app.models.sistema_espacial import SistemaEspacial
-from app.models.usuario import EscopoDescobertaRestrita, PerfilUsuario, Usuario
+from app.models.usuario import PerfilUsuario, Usuario
 from app.schemas.cena_stac import CenaProjetadaOut
 from app.schemas.stac import StacCollectionOut, StacSearchIn
-from app.services.permissions import projetar_cena_para_usuario
+from app.services.permissions import projetar_cena_para_usuario, validar_conta_ativa
 
 
-def _montar_condicao_autorizada(usuario: Usuario) -> tuple[PerfilUsuario, EscopoDescobertaRestrita, Any]:
+def _montar_condicao_autorizada(usuario: Usuario) -> tuple[PerfilUsuario, Any]:
+    validar_conta_ativa(usuario)
     perfil = PerfilUsuario(usuario.perfil)
-    escopo = EscopoDescobertaRestrita(usuario.escopo_descoberta_restrita)
     autorizadas = list(usuario.cenas_restritas_autorizadas_ids or [])
 
     if perfil == PerfilUsuario.ENGENHEIRO_COPE:
-        return perfil, escopo, None
+        return perfil, None
     if perfil == PerfilUsuario.SOLICITANTE:
         condicao = (
             or_(
@@ -35,9 +35,9 @@ def _montar_condicao_autorizada(usuario: Usuario) -> tuple[PerfilUsuario, Escopo
             if autorizadas
             else (CenaStac.classificacao == ClassificacaoCena.ABERTA.value)
         )
-        return perfil, escopo, condicao
-    # ADMIN nunca recebe desbloqueio nominal via cenas_restritas_autorizadas_ids.
-    return perfil, escopo, (CenaStac.classificacao == ClassificacaoCena.ABERTA.value)
+        return perfil, condicao
+    # ADMIN nunca vê cenas RESTRITA no catálogo/busca/coleções (zero-leak).
+    return perfil, (CenaStac.classificacao == ClassificacaoCena.ABERTA.value)
 
 
 def _construir_geometria_busca(filtros: StacSearchIn):
@@ -55,7 +55,7 @@ def construir_query_busca_cenas(
     filtros: StacSearchIn,
 ) -> Select[tuple[CenaStac]]:
     """Constrói query SQL PostGIS com visibilidade server-side e proteção anti-oracle."""
-    perfil, escopo, condicao_autorizada = _montar_condicao_autorizada(usuario)
+    perfil, condicao_autorizada = _montar_condicao_autorizada(usuario)
     clausulas = []
 
     sistemas_norm = filtros.obter_sistemas_normalizados()
@@ -96,26 +96,12 @@ def construir_query_busca_cenas(
         )
         clausulas.append(pred_nuvens if condicao_autorizada is None else and_(condicao_autorizada, pred_nuvens))
 
-    if condicao_autorizada is not None and escopo == EscopoDescobertaRestrita.SILENCIOSO:
+    if condicao_autorizada is not None:
         clausulas.append(condicao_autorizada)
 
     geom_busca = _construir_geometria_busca(filtros)
     if geom_busca is not None:
-        if condicao_autorizada is None or escopo == EscopoDescobertaRestrita.SILENCIOSO:
-            clausulas.append(geo_func.ST_Intersects(CenaStac.geometria, geom_busca))
-        else:
-            clausulas.append(
-                or_(
-                    and_(
-                        condicao_autorizada,
-                        geo_func.ST_Intersects(CenaStac.geometria, geom_busca),
-                    ),
-                    and_(
-                        ~condicao_autorizada,
-                        geo_func.ST_Intersects(CenaStac.envelope_grade_05, geom_busca),
-                    ),
-                )
-            )
+        clausulas.append(geo_func.ST_Intersects(CenaStac.geometria, geom_busca))
 
     stmt = select(CenaStac).join(SistemaEspacial, CenaStac.sistema_espacial_id == SistemaEspacial.id)
     if clausulas:
@@ -187,13 +173,13 @@ async def listar_colecoes_stac(
     usuario: Usuario,
 ) -> list[StacCollectionOut]:
     """Deriva coleções STAC dinamicamente da tabela sistemas_espaciais sem vazar contagem oculta."""
-    _, escopo, condicao_autorizada = _montar_condicao_autorizada(usuario)
+    _, condicao_autorizada = _montar_condicao_autorizada(usuario)
 
     stmt_sistemas = select(SistemaEspacial).order_by(SistemaEspacial.codigo.asc())
     sistemas = (await db.execute(stmt_sistemas)).scalars().all()
 
     stmt_contagem = select(CenaStac.sistema_espacial_id, func.count(CenaStac.id))
-    if condicao_autorizada is not None and escopo == EscopoDescobertaRestrita.SILENCIOSO:
+    if condicao_autorizada is not None:
         stmt_contagem = stmt_contagem.where(condicao_autorizada)
     stmt_contagem = stmt_contagem.group_by(CenaStac.sistema_espacial_id)
 

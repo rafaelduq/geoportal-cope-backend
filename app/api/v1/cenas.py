@@ -49,7 +49,7 @@ def _parsear_bbox(bbox_str: str) -> list[float]:
 @router.get(
     "",
     response_model=ListaCenasPaginadaOut,
-    summary="Busca cenas STAC aplicando projeção discriminada e filtro anti-oracle",
+    summary="Busca cenas STAC aplicando ocultação absoluta (zero-leak) de cenas RESTRITA não autorizadas",
 )
 async def listar_cenas(
     request: Request,
@@ -111,7 +111,7 @@ async def listar_cenas(
 @router.get(
     "/{cena_id}",
     response_model=CenaProjetadaOut,
-    summary="Obtém metadados projetados de uma cena STAC (404 se omitida em SILENCIOSO)",
+    summary="Obtém metadados projetados de uma cena STAC (404 se RESTRITA não autorizada ou ADMIN)",
 )
 async def obter_cena(
     cena_id: UUID,
@@ -225,7 +225,39 @@ async def autorizar_conteudo_cena(
         )
         await db.commit()
         raise
-    except (RecursoNaoEncontradoError, CenaRestritaRequerLiberacaoError) as exc:
+    except RecursoNaoEncontradoError as exc:
+        log = await registrar_evento_auditoria(
+            db,
+            correlation_id=correlation_id,
+            usuario_id=usuario.id,
+            perfil_snapshot=usuario.perfil,
+            status_conta_snapshot=usuario.status_conta,
+            ip_origem=ip_origem,
+            user_agent=user_agent,
+            acao=f"CONTEUDO_{body.operacao.value}",
+            recurso_tipo="CENA_STAC",
+            recurso_id=str(cena.id),
+            classificacao_recurso=cena.classificacao,
+            decisao=DecisaoAuditoria.NEGADO,
+            motivo_codigo=exc.codigo_erro,
+            detalhes={"operacao": body.operacao.value},
+        )
+        await registrar_alerta_seguranca(
+            db,
+            severidade=SeveridadeAlerta.MEDIA,
+            categoria_etir="TENTATIVA_ACESSO_DIRETO_CENA_OCULTA",
+            usuario_id=usuario.id,
+            ip_origem=ip_origem,
+            resumo_ptbr=(
+                f"Tentativa direta de acesso a {body.operacao.value} de cena RESTRITA "
+                f"oculta sem autorização nominal por {usuario.email}."
+            ),
+            logs_relacionados_ids=[log.id],
+            evidencias={"cena_id": str(cena.id), "operacao": body.operacao.value},
+        )
+        await db.commit()
+        raise
+    except CenaRestritaRequerLiberacaoError as exc:
         await registrar_evento_auditoria(
             db,
             correlation_id=correlation_id,
